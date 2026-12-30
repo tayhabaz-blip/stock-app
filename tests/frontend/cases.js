@@ -1160,7 +1160,7 @@ group('דיוקים שנמדדו מול הנתונים החיים (30.12.2026)')
 {
   const P = "let CUR='$';const CUR_SYMBOLS={USD:'$',ILS:'₪'};";
   const F = X.load(['curSym', 'fmt', 'alignByDate', 'atr', 'relStrength', 'analystTarget',
-    'earningsText', 'computeMonteCarlo'], P);
+    'earningsText', 'computeMonteCarlo', 'nearZones', 'computeTimeMachine'], P);
 
   test('חציון מונטה קרלו ממשיך את המגמה ההיסטורית ולא מוטה מטה', () => {
     // ההטיה הייתה σ²/2 ליום: כ-4% ב-90 יום במניה עם תנודה של 3%
@@ -1205,6 +1205,18 @@ group('דיוקים שנמדדו מול הנתונים החיים (30.12.2026)')
   test('אין על המסך ניסוח של המלצת קנייה או מכירה', () => {
     ['פוטנציאל קנייה', 'אזור קנייה', 'אזור מכירה', 'Strong Buy'].forEach(w =>
       assert(!X.has("'" + w) && !X.has('— ' + w), w + ' חזר למסך'));
+  });
+
+  test('הרשימה מציגה את האזורים הקרובים למחיר, גם אם יש להם פחות נגיעות', () => {
+    const z = [[96.28, 2], [93.03, 3], [90.05, 3], [85.21, 6], [73.84, 7]].map(([p, touches]) => ({ p, touches }));
+    eq(F.nearZones(z, 94.7).map(x => x.p).join(), '96.28,93.03,90.05,85.21');
+  });
+
+  test('מכונת הזמן עובדת גם כשהיום הנוכחי עוד לא נסגר', () => {
+    const L = ['2025-01-01', '2025-01-02', '2025-06-01', '2026-01-01', '2026-01-02'];
+    const r = F.computeTimeMachine([null, 100, 110, 150, null], L, 0, 1000);
+    eq(r.currentValue, 1500); eq(r.startDate, '2025-01-02'); eq(r.endDate, '2026-01-01');
+    eq(F.computeTimeMachine([null, 100, null], L, 0, 1000), null, 'יום אחד בלבד');
   });
 
   test('"שווי הוגן" המעגלי לא חזר', () => {
