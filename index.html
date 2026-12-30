@@ -640,16 +640,16 @@ if ('serviceWorker' in navigator) {
   </div>
   <div id="scanPage" style="display:none">
     <div style="font-size:20px;font-weight:600;margin-bottom:8px">סריקת מניות 🔍</div>
-    <div style="font-size:13px;color:rgba(255,255,255,0.4);margin-bottom:12px">זיהוי אוטומטי של מניות עם איתותים טכניים — מדורג לפי קרבה לפריצה, לא לפי ציון הבריאות</div>
+    <div style="font-size:13px;color:var(--txt2);margin-bottom:12px">זיהוי אוטומטי של מניות עם איתותים טכניים — מדורג לפי קרבה לפריצה, לא לפי הציון הכללי</div>
     <button class="scan-btn" onclick="runScan()">סרוק את השוק</button>
     <button class="scan-btn" style="background:transparent;border:1px solid var(--line2);color:var(--txt2)" onclick="runScan('wl')">סרוק את רשימת המעקב ⭐</button>
     <div id="scanResults" style="margin-top:1.5rem">
-      <div class="empty"><div class="empty-icon">🔍</div><div class="empty-title">לחץ הרץ סריקה</div></div>
+      <div class="empty"><div class="empty-icon">🔍</div><div class="empty-title">לחצו על "סרוק את השוק"</div></div>
     </div>
   </div>
   <div id="comparePage" style="display:none">
     <div style="font-size:20px;font-weight:600;margin-bottom:8px">השוואת מניות ⚖</div>
-    <div style="font-size:13px;color:rgba(255,255,255,0.4);margin-bottom:14px">שתי מניות זו מול זו — מכפיל, צמיחה, RSI, סנטימנט ומחיר מנורמל</div>
+    <div style="font-size:13px;color:var(--txt2);margin-bottom:14px">שתי מניות זו מול זו — מכפיל, צמיחה, RSI, דיבידנד וביצועים מנורמלים</div>
     <div class="cmp-inputs">
       <input type="text" id="cmpA" placeholder="מניה ראשונה... NVDA" onkeydown="if(event.key==='Enter')runCompare()"/>
       <span class="cmp-vs">מול</span>
@@ -1333,11 +1333,14 @@ async function runCompare(){
       box.innerHTML='<div class="loading-state">מעיר את השרת, זה עשוי לקחת עד דקה...</div>';
   },6000);
   try{
-    const [ra,rb]=await Promise.all([fetch(API+'/stock/'+ta),fetch(API+'/stock/'+tb)]);
+    // גם המחיר החי, כמו במסך הניתוח. בלעדיו טבע הוצגה כאן ב-134.50 (סגירת
+    // אתמול) ובמסך הניתוח ב-131.40, באותו רגע.
+    const livePrice=t=>fetch(API+'/price/'+t).then(r=>r.json()).catch(()=>null);
+    const [ra,rb,la,lb]=await Promise.all([fetch(API+'/stock/'+ta),fetch(API+'/stock/'+tb),livePrice(ta),livePrice(tb)]);
     clearTimeout(slow);
     const [da,db]=await Promise.all([ra.json(),rb.json()]);
     if(da.error||db.error)throw new Error(da.error||db.error);
-    renderCompare(da,db);
+    renderCompare(da,db,la,lb);
   }catch(e){
     clearTimeout(slow);
     box.innerHTML='<div class="error-state">לא ניתן לטעון את ההשוואה — בדוק את הטיקרים ונסה שוב</div>';
@@ -1357,12 +1360,13 @@ function cmpLast(arr){
   return null;
 }
 
-function renderCompare(a,b){
+function renderCompare(a,b,liveA,liveB){
   const box=document.getElementById('cmpResults');
-  const pa=cmpLast(a.closes),pb=cmpLast(b.closes);
+  const lp=(l,c)=>(l&&l.price!=null)?l.price:cmpLast(c);
+  const pa=lp(liveA,a.closes),pb=lp(liveB,b.closes);
+  const day=(l,c)=>(l&&l.price!=null&&l.prev>0)?(l.price/l.prev-1)*100:(c.length>1?(c[c.length-1]/c[c.length-2]-1)*100:null);
   const ca=a.closes.filter(v=>v!==null),cb=b.closes.filter(v=>v!==null);
-  const dayA=ca.length>1?(ca[ca.length-1]-ca[ca.length-2])/ca[ca.length-2]*100:null;
-  const dayB=cb.length>1?(cb[cb.length-1]-cb[cb.length-2])/cb[cb.length-2]*100:null;
+  const dayA=day(liveA,ca),dayB=day(liveB,cb);
   const rsiA=cmpLast(rsi(a.closes)),rsiB=cmpLast(rsi(b.closes));
   const yrA=ca.length>1?(ca[ca.length-1]-ca[0])/ca[0]*100:null;
   const yrB=cb.length>1?(cb[cb.length-1]-cb[0])/cb[0]*100:null;
@@ -1393,7 +1397,7 @@ function renderCompare(a,b){
   const rows=[
     ['שווי שוק',      capA,         capB,         v=>v?fmt(v.n,v.c):'—',            null],
     ['מכפיל P/E',     a.pe_ratio,   b.pe_ratio,   v=>v!=null?v.toFixed(1):'—',     'low'],
-    [useEarn?'צמיחת רווחים (רבעון מול אשתקד)':'צמיחת הכנסות (רבעון מול אשתקד)', grA,          grB,          v=>v!=null?(v*100).toFixed(1)+'%':'—','high'],
+    [useEarn?'צמיחת רווחים (רבעון מול אשתקד)':'צמיחת הכנסות (רבעון מול אשתקד)', grA,          grB,          v=>v!=null?num((v>=0?'+':'')+(v*100).toFixed(1)+'%'):'—','high'],
     ['שינוי מחיר בשנה', yrA,          yrB,          v=>v!=null?num((v>=0?'+':'')+v.toFixed(1)+'%'):'—','high'],
     ['RSI (14)',      rsiA,         rsiB,         v=>v!=null?v.toFixed(1):'—',     null],
     ['דיבידנד',       a.dividend_pct,b.dividend_pct,v=>v!=null?v.toFixed(2)+'%':'—','high'],
@@ -1738,7 +1742,8 @@ function assess(price,m9,m20,m150,m200,rv,pe,sector){
     else if(rv>RSI_OVERBOUGHT){s-=2;rs.push('RSI גבוה ('+rv+')');}
     else{s+=1;rs.push('RSI ניטרלי ('+rv+')');}
   }else rs.push('RSI לא זמין');
-  if(pe&&pe>0){
+  // בלי סקטור (קרנות סל) אין למה להשוות את המכפיל. QQQ הוצגה "מעל חציון הסקטור"
+  if(pe&&pe>0&&sector){
     // סולם מדורג ולא בינארי: מכפיל של 1.4 מחציון הסקטור אינו "בטווח",
     // אבל הוא גם לא חריגה שמצדיקה ניקוד שלילי מלא
     const med=SECTOR_PE[sector]||SECTOR_PE_DEFAULT;
@@ -3292,7 +3297,7 @@ async function analyze(){
       '<button id="twinBtn" style="font-size:12px;padding:6px 14px;border-radius:8px;border:1px solid var(--line2);background:rgba(163,230,53,0.12);color:var(--lime);cursor:pointer;font-family:inherit">👯 תאום מוזר בזמן</button>'+
       '<button id="mcBtn" style="font-size:12px;padding:6px 14px;border-radius:8px;border:1px solid var(--line2);background:rgba(251,191,36,0.12);color:var(--warn);cursor:pointer;font-family:inherit">🔮 עתידים אפשריים</button>'+
       '<button id="dnaBtn" style="font-size:12px;padding:6px 14px;border-radius:8px;border:1px solid var(--line2);background:rgba(139,156,196,0.12);color:var(--alt);cursor:pointer;font-family:inherit">🎴 שתף כרטיס</button>'+
-      '<button id="wlAddBtn" style="font-size:12px;padding:6px 14px;border-radius:8px;border:1px solid var(--line2);background:rgba(125,211,160,0.12);color:#7dd3a0;cursor:pointer;font-family:inherit">⭐ הוסף למעקב</button>'+
+      '<button id="wlAddBtn" style="font-size:12px;padding:6px 14px;border-radius:8px;border:1px solid var(--line2);background:rgba(125,211,160,0.12);color:var(--up);cursor:pointer;font-family:inherit">⭐ הוסף למעקב</button>'+
       '</div>'+
       '</div>'+
       '<div class="company-header"><div class="trend-bg">'+trendBgSvg(d)+'</div>'+
@@ -3316,7 +3321,7 @@ async function analyze(){
       (fvData?targetCardHtml(fvData,price):'')+
       '</div>'+
       '<div class="metrics">'+
-      '<div class="glass metric"><div class="metric-label">הדוח הרבעוני הבא</div><div class="metric-value" style="font-size:17px;font-family:inherit">'+earningsText(json.days_to_earnings)+'</div><div class="metric-sub">'+(json.days_to_earnings>=0&&json.days_to_earnings!=null&&json.days_to_earnings<=7?'צפויה תנודתיות סביב הדוח':'תאריך משוער')+'</div></div>'+
+      '<div class="glass metric"><div class="metric-label">הדוח הרבעוני הבא</div><div class="metric-value" style="font-size:17px;font-family:inherit">'+earningsText(json.days_to_earnings)+'</div><div class="metric-sub">'+(json.days_to_earnings>=0&&json.days_to_earnings!=null&&json.days_to_earnings<=7?'צפויה תנודתיות סביב הדוח':json.days_to_earnings==null?'אין תאריך ידוע':'תאריך משוער')+'</div></div>'+
       '<div class="glass metric"><div class="metric-label">תנודה יומית ממוצעת (ATR)</div><div class="metric-value" style="font-size:17px">'+(atrVal!=null?num(CUR+atrVal.toFixed(2)):'—')+'</div><div class="metric-sub">'+(atrVal!=null?num((atrVal/price*100).toFixed(1)+'%')+' מהמחיר':'אין מספיק נתונים')+'</div></div>'+
       '<div class="glass metric" id="relCard"><div class="metric-label">3 חודשים מול S&amp;P 500</div><div class="metric-value" id="relVal" style="font-size:17px">···</div><div class="metric-sub" id="relSub"></div></div>'+
       '<div class="glass metric"><div class="metric-label">מכפיל עתידי</div><div class="metric-value" style="font-size:17px">'+(json.forward_pe>0?json.forward_pe.toFixed(1):'—')+'</div><div class="metric-sub">לפי תחזית הרווחים</div></div>'+
