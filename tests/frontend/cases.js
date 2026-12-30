@@ -1219,6 +1219,11 @@ group('דיוקים שנמדדו מול הנתונים החיים (30.12.2026)')
     eq(F.computeTimeMachine([null, 100, null], L, 0, 1000), null, 'יום אחד בלבד');
   });
 
+  test('קרן סל בלי סקטור אינה מושווית לחציון סקטור', () => {
+    const r = A.assess(110, 100, 98, 95, 90, 50, 25, '');
+    assert(!r.rs.some(x => x.includes('סקטור')), r.rs.join(' · '));
+  });
+
   test('"שווי הוגן" המעגלי לא חזר', () => {
     assert(!X.has('function calcFV('), 'calcFV חזרה');
   });
