@@ -166,6 +166,36 @@ def clean(v):
         return None
 
 
+# ── מטבע המסחר.
+# הבורסה בתל אביב מצטטת באגורות. נמדד: TEVA.TA חזרה כ-13450 והוצגה
+# "$13,450.00" — פי מאה מהמחיר, ובמטבע הלא נכון. כל נקודות הקצה עוברות
+# דרך כאן כדי שאותה מניה לא תוצג בשקלים במסך אחד ובאגורות באחר. ──
+def _scale(ticker):
+    return 100.0 if (ticker or "").endswith(".TA") else 1.0
+
+
+def _currency(ticker, info=None):
+    """קוד המטבע שבו המחירים מוצגים אחרי _scale. None = לא ידוע."""
+    if (ticker or "").endswith(".TA"):
+        return "ILS"
+    code = info.get("currency") if isinstance(info, dict) else None
+    if isinstance(code, str) and code:
+        return code
+    return None if "." in (ticker or "") else "USD"
+
+
+def _scaled(values, k):
+    return values if k == 1.0 else [None if v is None else v / k for v in values]
+
+
+# ── מחירי היסטוריה מתואמים לפיצולים בלבד, לא לדיבידנדים.
+# ברירת המחדל של yfinance מנכה כל דיבידנד מכל המחירים שלפניו. נמדד ב-KO:
+# שפל 52 השבועות יצא 65.62 בעוד שהמחיר מעולם לא ירד מ-67.27, וכל התמיכות
+# והממוצעים הוסטו יחד איתו — מספרים שלא קיימים בשום גרף של פלטפורמת מסחר.
+# תשואה כוללת (מכונת הזמן) משתמשת בסדרה נפרדת, adj_closes. ──
+PRICE_ONLY = {"auto_adjust": False}
+
+
 @app.get("/")
 def root():
     return {"status": "ok", "service": "StockIQ API"}
@@ -185,7 +215,7 @@ def get_stock(ticker: str, request: Request):
         return cached
     try:
         stock = yf.Ticker(ticker, session=session)
-        hist = stock.history(period="1y")
+        hist = stock.history(period="1y", **PRICE_ONLY)
         if hist.empty:
             return err(404, "מניה לא נמצאה")
         info = stock.info
@@ -198,11 +228,13 @@ def get_stock(ticker: str, request: Request):
             cal = stock.calendar
             ed = cal.get("Earnings Date") if isinstance(cal, dict) else None
             if ed:
-                first = ed[0] if isinstance(ed, (list, tuple)) else ed
-                if hasattr(first, "date"):
-                    first = first.date()
+                dates = list(ed) if isinstance(ed, (list, tuple)) else [ed]
+                dates = [x.date() if hasattr(x, "date") else x for x in dates if x]
+                today_et = datetime.now(ZoneInfo("America/New_York")).date()
+                # הדוח הבא, ולא דוח שכבר פורסם ונשאר ראשון ברשימה
+                ahead = [x for x in dates if x >= today_et]
+                first = min(ahead) if ahead else (max(dates) if dates else None)
                 if first:
-                    today_et = datetime.now(ZoneInfo("America/New_York")).date()
                     days_to_earnings = (first - today_et).days
         except Exception:
             pass
@@ -212,19 +244,24 @@ def get_stock(ticker: str, request: Request):
         lows = [clean(v) for v in hist["Low"].tolist()]
         volumes = [clean(v) for v in hist["Volume"].tolist()]
         labels = [str(d.date()) for d in hist.index]
+        k = _scale(ticker)
+        closes, highs, lows = _scaled(closes, k), _scaled(highs, k), _scaled(lows, k)
         last_price = next((c for c in reversed(closes) if c is not None), None)
 
         # ── דיבידנד מחושב נכון: סכום שנתי / מחיר (ולא הכפלה עיוורת ב-100) ──
         div_rate = clean(info.get("dividendRate"))
-        if div_rate and last_price:
+        if div_rate and last_price and k == 1.0:
             dividend_pct = round(div_rate / last_price * 100, 2)
         else:
             dy = clean(info.get("dividendYield"))
-            if dy:
-                # yfinance מחזיר לפעמים אחוז ולפעמים שבר — מנרמלים
-                dividend_pct = round(dy if dy >= 1 else dy * 100, 2)
-            else:
-                dividend_pct = None
+            # הגרסה המקובעת של yfinance מחזירה כאן תמיד אחוז. הניחוש הקודם
+            # ("מתחת ל-1 זה שבר") הציג את QQQ עם דיבידנד של 47% במקום 0.47%.
+            dividend_pct = round(dy, 2) if dy else None
+
+        # ── מכפיל ורווח למניה תקפים רק כשהרווח מדווח במטבע המסחר. טבע נסחרת
+        # בת"א בשקלים ומדווחת בדולרים, ולכן המכפיל חזר 98.8 — חלוקה של
+        # שקלים בדולרים. עדיף "—" על מספר כזה. ──
+        same_ccy = k == 1.0 or info.get("financialCurrency") == "ILS"
 
         result = {
             "ticker": ticker,
@@ -235,14 +272,21 @@ def get_stock(ticker: str, request: Request):
             "sector": info.get("sector", ""),
             "industry": info.get("industry", ""),
             "market_cap": clean(info.get("marketCap")),
-            "pe_ratio": clean(info.get("trailingPE")),
-            "eps": clean(info.get("trailingEps")),
+            "currency": _currency(ticker, info),
+            "pe_ratio": clean(info.get("trailingPE")) if same_ccy else None,
+            "forward_pe": clean(info.get("forwardPE")) if same_ccy else None,
+            "eps": clean(info.get("trailingEps")) if same_ccy else None,
+            # ── יעדי האנליסטים כפי שפורסמו. לא חישוב שלנו ולא המלצה. ──
+            "target_mean": clean(info.get("targetMeanPrice")) if k == 1.0 else None,
+            "target_high": clean(info.get("targetHighPrice")) if k == 1.0 else None,
+            "target_low": clean(info.get("targetLowPrice")) if k == 1.0 else None,
+            "target_n": clean(info.get("numberOfAnalystOpinions")) if k == 1.0 else None,
             "earnings_growth": clean(info.get("earningsGrowth")),
             "revenue_growth": clean(info.get("revenueGrowth")),
             "growth_source": ("earnings" if clean(info.get("earningsGrowth"))
                               else ("revenue" if clean(info.get("revenueGrowth")) else None)),
-            "week_high": clean(info.get("fiftyTwoWeekHigh")),
-            "week_low": clean(info.get("fiftyTwoWeekLow")),
+            "week_high": _scaled([clean(info.get("fiftyTwoWeekHigh"))], k)[0],
+            "week_low": _scaled([clean(info.get("fiftyTwoWeekLow"))], k)[0],
             "dividend_pct": dividend_pct,
             "employees": clean(info.get("fullTimeEmployees")),
             "country": info.get("country", ""),
@@ -284,7 +328,7 @@ def get_history(ticker: str, request: Request, range: str = "5y", interval: str 
         return cached
     try:
         stock = yf.Ticker(ticker, session=session)
-        hist = stock.history(period=range, interval=interval)
+        hist = stock.history(period=range, interval=interval, **PRICE_ONLY)
         if hist.empty:
             return err(404, "מניה לא נמצאה")
         closes = [clean(v) for v in hist["Close"].tolist()]
@@ -295,10 +339,16 @@ def get_history(ticker: str, request: Request, range: str = "5y", interval: str 
         # התוספת אדיטיבית: מכונת הזמן קוראת closes/labels וממשיכה לעבוד כרגיל. ──
         highs = [clean(v) for v in hist["High"].tolist()] if "High" in hist else []
         lows = [clean(v) for v in hist["Low"].tolist()] if "Low" in hist else []
+        k = _scale(ticker)
         result = {
             "ticker": ticker, "range": range, "interval": interval,
-            "closes": closes, "labels": labels, "highs": highs, "lows": lows,
+            "currency": _currency(ticker),
+            "closes": _scaled(closes, k), "labels": labels,
+            "highs": _scaled(highs, k), "lows": _scaled(lows, k),
         }
+        # סדרה מתואמת לדיבידנדים — רק ליומי, שממנו מכונת הזמן מחשבת תשואה כוללת
+        if interval == "1d" and "Adj Close" in hist:
+            result["adj_closes"] = _scaled([clean(v) for v in hist["Adj Close"].tolist()], k)
         return cache_set(key, result)
     except Exception:
         log.exception("get_history failed for %s (%s/%s)", ticker, range, interval)
@@ -343,17 +393,21 @@ def get_price(ticker: str, request: Request):
         except Exception:
             pass
         if price is None:
-            hist = stock.history(period="5d")
+            hist = stock.history(period="5d", **PRICE_ONLY)
             cl = [clean(v) for v in hist["Close"].tolist() if clean(v) is not None]
             price = cl[-1] if cl else None
             prev = cl[-2] if len(cl) > 1 else price
         if price is None:
             return err(404, "מניה לא נמצאה")
-        result = {"ticker": ticker, "price": price, "prev": prev}
+        k = _scale(ticker)
+        price, prev = _scaled([price, prev], k)
+        result = {"ticker": ticker, "price": price, "prev": prev,
+                  "currency": _currency(ticker)}
 
         # ── מסחר מורחב (טרום-מסחר / לאחר סגירה) — רק בחלון הזמן הרלוונטי,
         # כדי לא להכביד על yfinance עם קריאה נוספת בשעות המסחר הרגילות ──
-        if _extended_hours_window():
+        # מסחר מורחב קיים רק במניות שנסחרות בארה"ב
+        if _extended_hours_window() and "." not in ticker:
             try:
                 info = stock.info
                 state = info.get("marketState")
@@ -501,7 +555,7 @@ def get_quotes(request: Request, tickers: str = ""):
             period="3mo",
             interval="1d",
             group_by="ticker",
-            auto_adjust=True,
+            auto_adjust=False,
             threads=True,
             progress=False,
             session=session,
@@ -518,12 +572,13 @@ def get_quotes(request: Request, tickers: str = ""):
             continue
         try:
             closes = [clean(v) for v in df["Close"].tolist()]
-            closes = [c for c in closes if c is not None]
+            closes = _scaled([c for c in closes if c is not None], _scale(sym))
             if len(closes) < 2:
                 continue
             price, prev = closes[-1], closes[-2]
             out.append({
                 "ticker": sym,
+                "currency": _currency(sym),
                 "price": price,
                 "prev": prev,
                 "pct": round((price - prev) / prev * 100, 2) if prev else 0.0,
@@ -539,7 +594,7 @@ def get_quotes(request: Request, tickers: str = ""):
 
 CORE_UNIVERSE = [
     "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AVGO", "AMD", "NFLX",
-    "SOFI", "PLTR", "COIN", "HOOD", "SQ", "PYPL", "AFRM", "NU", "UBER", "ABNB",
+    "SOFI", "PLTR", "COIN", "HOOD", "XYZ", "PYPL", "AFRM", "NU", "UBER", "ABNB",
     "SHOP", "CRWD", "SNOW", "DDOG", "NET", "MDB", "PANW", "ZS", "ARM", "MU",
     "INTC", "QCOM", "MRVL", "SMCI", "DELL", "ORCL", "ADBE", "CRM", "NOW", "INTU",
     "DIS", "BA", "JPM", "BAC", "V", "MA", "WMT", "COST", "PEP", "KO",
@@ -1022,7 +1077,8 @@ def _scan_one(ticker, hist):
 
     return {
         "ticker": ticker,
-        "price": round(price, 2),
+        "price": round(price / _scale(ticker), 2),
+        "currency": _currency(ticker),
         "rsi": round(rsi, 1),
         "dist_to_break": dist_to_break,
         "signals": signals,
@@ -1122,7 +1178,7 @@ def _run_scan(custom):
             period="6mo",
             interval="1d",
             group_by="ticker",
-            auto_adjust=True,
+            auto_adjust=False,
             threads=True,
             progress=False,
             session=session,
@@ -1150,7 +1206,7 @@ def _run_scan(custom):
                 # מוגבל בכמות כדי שכשל רחב לא יהפוך את הסריקה ל-timeout.
                 individual_fetches += 1
                 try:
-                    hist = yf.Ticker(ticker, session=session).history(period="6mo")
+                    hist = yf.Ticker(ticker, session=session).history(period="6mo", **PRICE_ONLY)
                 except Exception:
                     hist = None
 
@@ -1169,6 +1225,32 @@ def _run_scan(custom):
     return results
 
 # ── סנטימנט אנליסטים (מטמון שעה) ──
+VOTE_COLS = ("strongBuy", "buy", "hold", "sell", "strongSell")
+
+
+def _latest_votes(rec):
+    """התפלגות ההמלצות של החודש העדכני בלבד.
+
+    כל שורה היא תמונת מצב חודשית של אותם אנליסטים. הסכימה הקודמת של ארבע
+    שורות ספרה כל אנליסט ארבע פעמים: AAPL הוצגה עם "175 אנליסטים", וגם
+    האחוזים ערבבו דעות מלפני שלושה חודשים עם הנוכחיות.
+    """
+    empty = (0, 0, 0, 0, 0)
+    if rec is None or rec.empty:
+        return empty
+    rows = rec.to_dict("records")
+    if "period" in rec.columns:   # "0m" הנוכחי, "-1m" הקודם וכן הלאה
+        def age(row):
+            m = re.match(r"^-?(\d+)m$", str(row.get("period")))
+            return int(m.group(1)) if m else 99
+        rows.sort(key=age)
+    for row in rows:
+        votes = tuple(int(clean(row.get(c)) or 0) for c in VOTE_COLS)
+        if sum(votes):            # בתחילת חודש השורה הנוכחית עלולה להיות ריקה
+            return votes
+    return empty
+
+
 @app.get("/sentiment/{ticker}")
 def get_sentiment(ticker: str, request: Request):
     ticker = norm_ticker(ticker)
@@ -1183,16 +1265,7 @@ def get_sentiment(ticker: str, request: Request):
     try:
         stock = yf.Ticker(ticker, session=session)
         info = stock.info
-        rec = stock.recommendations
-        if rec is not None and not rec.empty:
-            latest = rec.tail(4)
-            strong_buy = int(latest["strongBuy"].sum()) if "strongBuy" in latest.columns else 0
-            buy = int(latest["buy"].sum()) if "buy" in latest.columns else 0
-            hold = int(latest["hold"].sum()) if "hold" in latest.columns else 0
-            sell = int(latest["sell"].sum()) if "sell" in latest.columns else 0
-            strong_sell = int(latest["strongSell"].sum()) if "strongSell" in latest.columns else 0
-        else:
-            strong_buy = buy = hold = sell = strong_sell = 0
+        strong_buy, buy, hold, sell, strong_sell = _latest_votes(stock.recommendations)
         total = strong_buy + buy + hold + sell + strong_sell
         short_pct = info.get("shortPercentOfFloat")
         result = {
@@ -1534,6 +1607,14 @@ def _server_twins(ticker):
         return None
 
 
+def _in_currency(text, ticker):
+    """הפרומפט נכתב בדולרים. במניה מת"א הרמות נמסרות בשקלים, ובלי ההחלפה
+    המודל היה כותב "341 דולר" על מניה שנסחרת בשקלים."""
+    if _currency(ticker) != "ILS":
+        return text
+    return text.replace("בדולרים", "בשקלים").replace("דולר", "שקל")
+
+
 def _extract_stock_facts(body: dict):
     ticker = body.get("ticker", "")
     trend = body.get("trend", "")
@@ -1860,6 +1941,7 @@ async def ai_analysis(req: Request):
         "אל תמליץ לקנות או למכור, ואל תשתמש במילים כמו 'כדאי' או 'מומלץ' — רק תאר את התמונה במאוזן. "
         "גם התרחיש השלילי הוא תיאור טכני של מה שקורה למחיר, לא הנחיה לפעולה."
     )
+    prompt = _in_currency(prompt, ticker)
     try:
         d = _call_groq_with_fallback(_groq_payload(prompt, 600))
         if d is RATE_LIMITED:
@@ -2045,6 +2127,7 @@ async def ai_battle(req: Request):
         "אל תמליץ לקנות או למכור. הישאר נאמן לעובדות שניתנו גם כשאתה בצד הפסימי או האופטימי, ואל תמציא נתונים חדשים. "
         "כתוב טקסט רגיל בלבד — בלי כוכביות, בלי הדגשות Markdown ובלי כותרות משנה."
     )
+    prompt = _in_currency(prompt, ticker)
     try:
         d = _call_groq_with_fallback(_groq_payload(prompt, 900))
         if d is RATE_LIMITED:
@@ -2630,7 +2713,7 @@ def _ticker_context(ticker):
     try:
         bulk = yf.download(
             tickers=ticker, period="1y", interval="1d", group_by="ticker",
-            auto_adjust=True, threads=False, progress=False, session=session,
+            auto_adjust=False, threads=False, progress=False, session=session,
         )
     except Exception:
         log.warning("ticker context download failed for %s", ticker)
@@ -2648,11 +2731,14 @@ def _ticker_context(ticker):
         return None
     if len(closes) < 20 or not highs or not lows:
         return None
+    k = _scale(ticker)
+    closes, highs, lows = _scaled(closes, k), _scaled(highs, k), _scaled(lows, k)
     price, prev = closes[-1], closes[-2]
     hi, lo = max(highs), min(lows)
     rsi = _wilder_rsi(closes)
     ctx = {
         "ticker": ticker,
+        "currency": _currency(ticker),
         "price": round(price, 2),
         "pct": round((price - prev) / prev * 100, 2) if prev else 0.0,
         "rsi": round(rsi, 1) if rsi is not None else None,
@@ -2679,6 +2765,7 @@ def _impact_lines(ctx):
     lines = []
     pct = ctx.get("pct")
     price = ctx.get("price")
+    sym = {"USD": "$", "ILS": "₪"}.get(ctx.get("currency", "USD"), "")
     if pct is not None and price is not None:
         if abs(pct) < FLAT_PCT:
             move = "כמעט ללא שינוי מאז הסגירה הקודמת"
@@ -2686,11 +2773,11 @@ def _impact_lines(ctx):
             move = "עלייה של " + str(abs(pct)) + "% מאז הסגירה הקודמת"
         else:
             move = "ירידה של " + str(abs(pct)) + "% מאז הסגירה הקודמת"
-        lines.append("המניה נסחרת ב-$" + str(price) + " — " + move + ".")
+        lines.append("המניה נסחרת ב-" + sym + str(price) + " — " + move + ".")
     wp = ctx.get("week_pos")
     if wp is not None:
-        lines.append("המחיר נמצא ב-" + str(wp) + "% מטווח 52 השבועות (שפל $"
-                     + str(ctx.get("week_low")) + ", שיא $" + str(ctx.get("week_high")) + ").")
+        lines.append("המחיר נמצא ב-" + str(wp) + "% מטווח 52 השבועות (שפל " + sym
+                     + str(ctx.get("week_low")) + ", שיא " + sym + str(ctx.get("week_high")) + ").")
     state = _rsi_state(ctx.get("rsi"))
     if state:
         lines.append("RSI " + str(ctx.get("rsi")) + " — " + state + ".")

@@ -327,7 +327,7 @@ test('הבאנר והאות לעולם אינם סותרים זה את זה', ()
   [HEALTHY(), FALLEN(), A.assess(50, 100, 98, 95, 90, 75, 60, 'Technology')]
     .forEach(r => {
       const green = r.c === 'green';
-      assert(green === (r.l === 'פוטנציאל קנייה'), 'צבע ותווית לא תואמים');
+      assert(green === (r.l === 'תמונה חיובית'), 'צבע ותווית לא תואמים');
       assert(green === (r.grade === 'A' || r.grade === 'B'),
         'באנר ירוק עם אות ' + r.grade);
     });
@@ -1152,5 +1152,62 @@ group('מגמה ו-RSI לא מומצאים כשאין נתונים');
     const base = { rsiNum: 50, weekPos: 50, bullPct: 50, bearPct: 50 };
     eq(S2.computeBattleScore(Object.assign({ trend: 'יורד' }, base)).bearPts, 1);
     eq(S2.computeBattleScore(Object.assign({ trend: 'עולה' }, base)).bullPts, 1);
+  });
+}
+
+/* ---------------------------------------------------------------- */
+group('דיוקים שנמדדו מול הנתונים החיים (30.12.2026)');
+{
+  const P = "let CUR='$';const CUR_SYMBOLS={USD:'$',ILS:'₪'};";
+  const F = X.load(['curSym', 'fmt', 'alignByDate', 'atr', 'relStrength', 'analystTarget',
+    'earningsText', 'computeMonteCarlo'], P);
+
+  test('חציון מונטה קרלו ממשיך את המגמה ההיסטורית ולא מוטה מטה', () => {
+    // ההטיה הייתה σ²/2 ליום: כ-4% ב-90 יום במניה עם תנודה של 3%
+    const c = [100];
+    for (let i = 0; i < 250; i++) c.push(c[i] * Math.exp((i % 2 ? 0.03 : -0.03) + 0.001));
+    const mc = F.computeMonteCarlo(c, 100, 3000, 90, 'T');
+    const expected = 100 * Math.exp(mc.mu * 90);
+    assert(Math.abs(mc.p50[90] / expected - 1) < 0.02,
+      'חציון ' + mc.p50[90].toFixed(1) + ' מול ' + expected.toFixed(1));
+  });
+
+  test('ATR שווה לטווח כשכל יום זז אותו דבר, וסופר גם פערי פתיחה', () => {
+    const n = 40, C = Array(n).fill(100), H = Array(n).fill(102), L = Array(n).fill(99);
+    eq(F.atr(H, L, C), 3);
+    eq(F.atr(H.slice(0, 10), L.slice(0, 10), C.slice(0, 10)), null, 'מעט מדי ימים');
+    const g = F.atr([10, 21, 21], [9, 20, 20], [10, 21, 21], 2);
+    eq(g, 3.5, 'טווחים 1, 11, 1: ממוצע פתיחה 6 ואז החלקה');
+  });
+
+  test('חוזק יחסי משווה אותם תאריכים בדיוק', () => {
+    const r = F.relStrength([1, 100, 110], ['x', 'a', 'b'], [200, 210], ['a', 'b'], 1);
+    assert(Math.abs(r.stock - 10) < 1e-9 && Math.abs(r.bench - 5) < 1e-9 && Math.abs(r.diff - 5) < 1e-9);
+    eq(F.relStrength([1, 2], ['a', 'b'], [1, 2], ['a', 'b'], 63), null);
+  });
+
+  test('יעד אנליסטים מוצג רק כשיש מספיק מהם', () => {
+    eq(F.analystTarget({ target_mean: 110, target_n: 2 }, 100), null);
+    eq(F.analystTarget({}, 100), null);
+    eq(F.analystTarget({ target_mean: 110, target_n: 30 }, 100).upside, 10);
+  });
+
+  test('סימן המטבע נגזר מהנתון ולא מוצג כדולר בברירת מחדל', () => {
+    eq(F.curSym('ILS'), '₪'); eq(F.curSym('CHF'), 'CHF '); eq(F.curSym(null), '');
+    eq(F.fmt(1.5e9, '₪'), '₪1.50B');
+  });
+
+  test('הדוח הקרוב בעברית תקינה', () => {
+    eq(F.earningsText(0), 'היום'); eq(F.earningsText(1), 'מחר');
+    eq(F.earningsText(29), 'בעוד 29 ימים'); eq(F.earningsText(null), '—');
+  });
+
+  test('אין על המסך ניסוח של המלצת קנייה או מכירה', () => {
+    ['פוטנציאל קנייה', 'אזור קנייה', 'אזור מכירה', 'Strong Buy'].forEach(w =>
+      assert(!X.has("'" + w) && !X.has('— ' + w), w + ' חזר למסך'));
+  });
+
+  test('"שווי הוגן" המעגלי לא חזר', () => {
+    assert(!X.has('function calcFV('), 'calcFV חזרה');
   });
 }

@@ -906,7 +906,7 @@ class TestHistoryEndpoint:
         assert data["range"] == "5y"
         assert data["closes"] == [150.0, 151.0, 152.5]
         assert data["labels"] == ["2021-01-01", "2021-01-02", "2021-01-03"]
-        mock_ticker.history.assert_called_once_with(period="5y", interval="1d")
+        mock_ticker.history.assert_called_once_with(period="5y", interval="1d", auto_adjust=False)
 
     def test_default_range_is_5y(self):
         import pandas as pd
@@ -918,7 +918,7 @@ class TestHistoryEndpoint:
             r = client.get("/history/AAPL")
         assert r.status_code == 200
         assert r.json()["range"] == "5y"
-        mock_ticker.history.assert_called_once_with(period="5y", interval="1d")
+        mock_ticker.history.assert_called_once_with(period="5y", interval="1d", auto_adjust=False)
 
     def test_max_range_accepted(self):
         import pandas as pd
@@ -959,7 +959,7 @@ class TestHistoryEndpoint:
             r = client.get("/history/AAPL?range=5y&interval=1wk")
         assert r.status_code == 200
         assert r.json()["interval"] == "1wk"
-        mock_ticker.history.assert_called_once_with(period="5y", interval="1wk")
+        mock_ticker.history.assert_called_once_with(period="5y", interval="1wk", auto_adjust=False)
 
     def test_monthly_interval_accepted(self):
         mock_ticker = MagicMock()
@@ -4696,3 +4696,121 @@ class TestFarReachIsContextNotATarget:
         _, facts, _ = api._extract_stock_facts(body)
         line = [f for f in facts if f.startswith("הישג רחוק")][0]
         assert "לאחרונה" not in line
+
+
+# ─── דיוקים שנמדדו מול הנתונים החיים ב-30.12.2026 ─────────────────────────────
+
+def _frame(closes, adj=None):
+    import pandas as pd
+    idx = pd.date_range("2026-01-01", periods=len(closes), freq="B")
+    data = {"Close": closes, "High": closes, "Low": closes, "Volume": [1000] * len(closes)}
+    if adj is not None:
+        data["Adj Close"] = adj
+    return pd.DataFrame(data, index=idx)
+
+
+def _get(path, info, closes, adj=None, rec=None):
+    api._cache.clear()
+    t = MagicMock()
+    t.info, t.calendar, t.recommendations = info, {}, rec
+    t.history.return_value = _frame(closes, adj)
+    t.fast_info = {"last_price": closes[-1], "previous_close": closes[-2]}
+    with patch("stock_api.yf") as mock_yf:
+        mock_yf.Ticker.return_value = t
+        return client.get(path).json(), t
+
+
+class TestAnalystCountIsOneMonth:
+    """AAPL הוצגה עם "175 אנליסטים" כי ארבע תמונות מצב חודשיות נסכמו."""
+
+    def _rec(self, order):
+        import pandas as pd
+        rows = {"0m": [6, 19, 13, 3, 3], "-1m": [6, 19, 12, 3, 3], "-2m": [6, 20, 12, 3, 3]}
+        return pd.DataFrame([[p] + rows[p] for p in order],
+                            columns=["period", "strongBuy", "buy", "hold", "sell", "strongSell"])
+
+    @pytest.mark.parametrize("order", [["0m", "-1m", "-2m"], ["-2m", "-1m", "0m"]])
+    def test_only_the_current_month_counts_whatever_the_order(self, order):
+        d, _ = _get("/sentiment/AAPL", {}, [1, 2], rec=self._rec(order))
+        assert d["votes"]["total"] == 44
+        assert d["votes"]["hold"] == 13
+
+    def test_an_empty_current_month_falls_back_to_the_previous(self):
+        import pandas as pd
+        rec = pd.DataFrame([["0m", 0, 0, 0, 0, 0], ["-1m", 1, 2, 3, 0, 0]],
+                           columns=["period", "strongBuy", "buy", "hold", "sell", "strongSell"])
+        assert api._latest_votes(rec) == (1, 2, 3, 0, 0)
+
+    def test_no_data_is_not_an_error(self):
+        assert api._latest_votes(None) == (0, 0, 0, 0, 0)
+
+
+class TestDividend:
+    def test_fund_yield_below_one_is_a_percent(self):
+        # QQQ הוצגה עם דיבידנד של 47% במקום 0.47%
+        d, _ = _get("/stock/QQQ", {"dividendYield": 0.47}, [600.0] * 30)
+        assert d["dividend_pct"] == 0.47
+
+    def test_rate_over_price_still_wins(self):
+        d, _ = _get("/stock/KO", {"dividendRate": 2.0, "dividendYield": 9.9}, [100.0] * 30)
+        assert d["dividend_pct"] == 2.0
+
+
+class TestTelAvivPrices:
+    """TEVA.TA חזרה כ-13450 (אגורות) והוצגה $13450."""
+    INFO = {"currency": "ILA", "financialCurrency": "USD", "trailingPE": 98.8,
+            "trailingEps": 1.33, "fiftyTwoWeekHigh": 14440.0, "fiftyTwoWeekLow": 8860.0}
+
+    def test_agorot_become_shekels_everywhere_on_the_page(self):
+        d, _ = _get("/stock/TEVA.TA", self.INFO, [13300.0] * 29 + [13450.0])
+        assert d["currency"] == "ILS"
+        assert (d["closes"][-1], d["week_high"], d["week_low"]) == (134.5, 144.4, 88.6)
+
+    def test_a_multiple_across_two_currencies_is_dropped(self):
+        d, _ = _get("/stock/TEVA.TA", self.INFO, [13300.0] * 30)
+        assert d["pe_ratio"] is None and d["eps"] is None
+
+    def test_live_price_and_history_agree_with_the_page(self):
+        p, _ = _get("/price/TEVA.TA", {}, [13300.0, 13450.0])
+        h, _ = _get("/history/TEVA.TA?range=5y", {}, [13300.0, 13450.0])
+        assert p["price"] == h["closes"][-1] == 134.5
+        assert p["currency"] == h["currency"] == "ILS"
+
+    def test_us_prices_are_untouched(self):
+        d, _ = _get("/stock/AAPL", {"currency": "USD", "trailingPE": 38.2}, [343.4] * 30)
+        assert (d["closes"][-1], d["currency"], d["pe_ratio"]) == (343.4, "USD", 38.2)
+
+    def test_the_prompt_speaks_shekels(self):
+        assert api._in_currency("134 דולר, בדולרים", "TEVA.TA") == "134 שקל, בשקלים"
+        assert api._in_currency("134 דולר", "TEVA") == "134 דולר"
+
+
+class TestPricesAreNotDividendAdjusted:
+    """KO הוצגה עם שפל שנתי של 65.62 כשהמחיר מעולם לא ירד מ-67.27."""
+
+    def test_stock_asks_for_traded_prices(self):
+        _, t = _get("/stock/KO", {}, [90.0] * 30)
+        assert t.history.call_args.kwargs["auto_adjust"] is False
+
+    def test_history_returns_both_series(self):
+        d, _ = _get("/history/KO?range=5y", {}, [70.0, 90.0], adj=[65.0, 90.0])
+        assert d["closes"] == [70.0, 90.0]
+        assert d["adj_closes"] == [65.0, 90.0]
+
+    def test_no_bulk_download_adjusts(self):
+        src = open(api.__file__, encoding="utf-8").read()
+        assert "auto_adjust=True" not in src
+
+
+class TestNextEarnings:
+    def test_a_past_date_does_not_hide_the_next_one(self):
+        from datetime import timedelta
+        from zoneinfo import ZoneInfo
+        today = datetime.now(ZoneInfo("America/New_York")).date()
+        api._cache.clear()
+        t = MagicMock()
+        t.info, t.history.return_value = {}, _frame([10.0] * 30)
+        t.calendar = {"Earnings Date": [today - timedelta(days=60), today + timedelta(days=29)]}
+        with patch("stock_api.yf") as mock_yf:
+            mock_yf.Ticker.return_value = t
+            assert client.get("/stock/AAPL").json()["days_to_earnings"] == 29
