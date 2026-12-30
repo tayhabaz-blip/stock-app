@@ -745,6 +745,14 @@ try{matchMedia('(prefers-color-scheme: light)').addEventListener('change',ev=>{
 });}catch(e){}
 let pc=null,rc=null,currentTicker=null;
 
+// ── סימן המטבע של המניה המנותחת. עד עכשיו "$" היה כתוב קשיח בכל המסך,
+// וטבע בת"א הוצגה "$13450" — אגורות בתחפושת של דולרים. השרת ממיר אגורות
+// לשקלים ומוסר קוד מטבע, וכאן הוא הופך לסימן. מטבע לא מוכר מוצג בקוד שלו
+// ולא כדולר: עדיף "CHF 12" על מספר נכון עם מטבע שגוי. ──
+const CUR_SYMBOLS={USD:'$',ILS:'₪',EUR:'€',GBP:'£',JPY:'¥',CNY:'¥'};
+let CUR='$';
+function curSym(code){return code?(CUR_SYMBOLS[code]||code+' '):'';}
+
 // ── טיקר מדדים עולמיים ──
 // הקטלוג יושב כאן ולא בשרת: השמות בעברית הם עניין של תצוגה,
 // והשרת מקבל רק מזהים ומחזיר מחיר ואחוז.
@@ -930,13 +938,13 @@ function stopAllTimers(){Object.keys(timers).forEach(stopTimer);}
 // לוח חגי NYSE (מקור רשמי: הודעת NYSE Group ל-2025-2027) — עדכון נדרש לקראת סוף 2027.
 const NYSE_HOLIDAYS=new Set(['2026-01-01','2026-01-19','2026-02-16','2026-04-03','2026-05-25','2026-06-19','2026-07-03','2026-09-07','2026-11-26','2026-12-25',
   '2027-01-01','2027-01-18','2027-02-15','2027-03-26','2027-05-31','2027-06-18','2027-07-05','2027-09-06','2027-11-25','2027-12-24']);
-// ימי מסחר מקוצר — נסגר ב-13:00 שעון ניו יורק (יום שישי שאחרי חג ההודיה)
-const NYSE_EARLY_CLOSE=new Set(['2026-11-27','2027-11-26']);
+// ימי מסחר מקוצר — נסגר ב-13:00 שעון ניו יורק (יום שישי שאחרי חג ההודיה, וערב חג המולד)
+const NYSE_EARLY_CLOSE=new Set(['2026-11-27','2026-12-24','2027-11-26']);
 function usMarketOpen(){
   try{
     const p={};
     new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',
-      year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date())
+      year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date())
       .forEach(x=>{p[x.type]=x.value;});
     if(p.weekday==='Sat'||p.weekday==='Sun')return false;
     const dateKey=`${p.year}-${p.month}-${p.day}`;
@@ -969,7 +977,7 @@ function fmtCountdown(totalSec){
 function nyNowParts(){
   const p={};
   new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',
-    year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+    year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'})
     .formatToParts(new Date()).forEach(x=>{p[x.type]=x.value;});
   return p;
 }
@@ -1120,7 +1128,8 @@ function newsAgeText(ts){
   if(typeof ts!=='number'||!isFinite(ts)||ts<=0)return '';
   const diff=Math.floor((Date.now()-ts*1000)/3600000);
   if(!isFinite(diff)||diff<0)return '';
-  return diff<1?'לפני פחות משעה':diff<24?'לפני '+diff+' שעות':'לפני '+Math.floor(diff/24)+' ימים';
+  const d=Math.floor(diff/24);
+  return diff<1?'לפני פחות משעה':diff===1?'לפני שעה':diff<24?'לפני '+diff+' שעות':d===1?'לפני יום':'לפני '+d+' ימים';
 }
 function newsMetaText(n){
   const parts=[];
@@ -1267,7 +1276,7 @@ async function loadWLQuotes(list){
       const spark=row.querySelector('.wl-spark');
       if(!d){price.textContent='—';price.classList.add('wl-muted');return;}
       const up=d.pct>=0;
-      price.textContent='$'+Number(d.price).toFixed(2);
+      price.textContent=curSym(d.currency)+Number(d.price).toFixed(2);
       chg.textContent=num((up?'▲ +':'▼ ')+d.pct+'%');
       chg.className='wl-chg '+(up?'up':'down');
       if(spark)spark.innerHTML=sparkSvg(d.spark,_indicesTint||cssVar('--alt'));
@@ -1335,6 +1344,13 @@ async function runCompare(){
   }finally{_cmpBusy=false;}
 }
 
+// רק ימים שבהם לשתי הסדרות יש מחיר, לפי אותו תאריך
+function alignByDate(ca,la,cb,lb){
+  const m=new Map();(lb||[]).forEach((d,i)=>{if(cb[i]!=null)m.set(d,cb[i]);});
+  const out={labels:[],a:[],b:[]};
+  (la||[]).forEach((d,i)=>{if(ca[i]!=null&&m.has(d)){out.labels.push(d);out.a.push(ca[i]);out.b.push(m.get(d));}});
+  return out;
+}
 function cmpLast(arr){
   if(!Array.isArray(arr))return null;
   for(let i=arr.length-1;i>=0;i--) if(typeof arr[i]==='number'&&isFinite(arr[i]))return arr[i];
@@ -1350,8 +1366,14 @@ function renderCompare(a,b){
   const rsiA=cmpLast(rsi(a.closes)),rsiB=cmpLast(rsi(b.closes));
   const yrA=ca.length>1?(ca[ca.length-1]-ca[0])/ca[0]*100:null;
   const yrB=cb.length>1?(cb[cb.length-1]-cb[0])/cb[0]*100:null;
-  const grA=a.earnings_growth!=null?a.earnings_growth:a.revenue_growth;
-  const grB=b.earnings_growth!=null?b.earnings_growth:b.revenue_growth;
+  // אותו מדד לשתי המניות. קודם כל אחת נפלה לבד מרווחים להכנסות, והשורה
+  // יכלה להכתיר "מנצח" בין צמיחת רווחים של אחת לצמיחת הכנסות של השנייה.
+  const useEarn=a.earnings_growth!=null&&b.earnings_growth!=null;
+  const grA=useEarn?a.earnings_growth:a.revenue_growth;
+  const grB=useEarn?b.earnings_growth:b.revenue_growth;
+  // שווי שוק במטבעות שונים אינו בר השוואה במבט, ולכן כל צד נושא את שלו
+  const capA=a.market_cap==null?null:{n:a.market_cap,c:curSym(a.currency)};
+  const capB=b.market_cap==null?null:{n:b.market_cap,c:curSym(b.currency)};
 
   box.textContent='';
   const head=document.createElement('div');head.className='cmp-head';
@@ -1359,7 +1381,7 @@ function renderCompare(a,b){
     const c=document.createElement('div');c.className='cmp-card '+cls;
     const t=document.createElement('div');t.className='cmp-tick';t.textContent=d.ticker;
     const n=document.createElement('div');n.className='cmp-name';n.textContent=d.name||'';
-    const pr=document.createElement('div');pr.className='cmp-price';pr.textContent=p!=null?'$'+p.toFixed(2):'—';
+    const pr=document.createElement('div');pr.className='cmp-price';pr.textContent=p!=null?curSym(d.currency)+p.toFixed(2):'—';
     const ch=document.createElement('div');
     ch.className='cmp-chg '+(dy!=null&&dy>=0?'up':'down');
     ch.textContent=dy!=null?num((dy>=0?'▲ +':'▼ ')+dy.toFixed(2)+'%'):'—';
@@ -1369,10 +1391,10 @@ function renderCompare(a,b){
 
   // ── mode: 'low' = נמוך עדיף, 'high' = גבוה עדיף, null = בלי מנצח ──
   const rows=[
-    ['שווי שוק',      a.market_cap, b.market_cap, v=>fmt(v),                       null],
+    ['שווי שוק',      capA,         capB,         v=>v?fmt(v.n,v.c):'—',            null],
     ['מכפיל P/E',     a.pe_ratio,   b.pe_ratio,   v=>v!=null?v.toFixed(1):'—',     'low'],
-    ['צמיחה',         grA,          grB,          v=>v!=null?(v*100).toFixed(1)+'%':'—','high'],
-    ['תשואת שנה',     yrA,          yrB,          v=>v!=null?num((v>=0?'+':'')+v.toFixed(1)+'%'):'—','high'],
+    [useEarn?'צמיחת רווחים (רבעון מול אשתקד)':'צמיחת הכנסות (רבעון מול אשתקד)', grA,          grB,          v=>v!=null?(v*100).toFixed(1)+'%':'—','high'],
+    ['שינוי מחיר בשנה', yrA,          yrB,          v=>v!=null?num((v>=0?'+':'')+v.toFixed(1)+'%'):'—','high'],
     ['RSI (14)',      rsiA,         rsiB,         v=>v!=null?v.toFixed(1):'—',     null],
     ['דיבידנד',       a.dividend_pct,b.dividend_pct,v=>v!=null?v.toFixed(2)+'%':'—','high'],
     ['סקטור',         a.sector,     b.sector,     v=>v||'—',                       null]
@@ -1414,16 +1436,17 @@ function renderCompare(a,b){
   note.textContent='ירוק מסמן את העדיף בשורה לפי הכלל שלצידה. שווי שוק, RSI וסקטור מוצגים להקשר בלבד ואין בהם "מנצח". אין כאן ייעוץ השקעות.';
   box.append(note);
 
-  const norm2=arr=>{const c=arr.filter(v=>v!==null);if(!c.length)return[];const base=c[0]||1;return c.map(v=>v/base*100);};
-  const na=norm2(a.closes),nb=norm2(b.closes);
-  const len=Math.min(na.length,nb.length);
-  const labels=(a.labels||[]).slice(-len);
+  // ── יישור לפי תאריך ורק אז נרמול. קודם כל סדרה נורמלה להתחלה שלה ונחתכה
+  // לאורך המשותף, ולכן מניה שהונפקה לפני חצי שנה הושוותה מנקודת 100 שונה
+  // מזו של השנייה — והגרף הראה פער שלא היה. ──
+  const al=alignByDate(a.closes,a.labels,b.closes,b.labels);
+  const labels=al.labels,na=al.a.map(v=>v/al.a[0]*100),nb=al.b.map(v=>v/al.b[0]*100);
   if(window.cmpChart){window.cmpChart.destroy();window.cmpChart=null;}
   if(typeof Chart==='undefined')return;
   window.cmpChart=new Chart(cv,{type:'line',data:{labels,datasets:[
-    {label:a.ticker,data:na.slice(-len),borderColor:cssVar('--accent'),backgroundColor:cssVar('--accent-soft'),
+    {label:a.ticker,data:na,borderColor:cssVar('--accent'),backgroundColor:cssVar('--accent-soft'),
      borderWidth:2,pointRadius:0,tension:0.25,fill:true},
-    {label:b.ticker,data:nb.slice(-len),borderColor:cssVar('--alt'),backgroundColor:'rgba(139,156,196,0.12)',
+    {label:b.ticker,data:nb,borderColor:cssVar('--alt'),backgroundColor:'rgba(139,156,196,0.12)',
      borderWidth:2,pointRadius:0,tension:0.25,fill:true}]},
     options:{responsive:true,maintainAspectRatio:false,animation:false,
       interaction:{mode:'index',intersect:false},
@@ -1533,7 +1556,7 @@ function renderScan(){
     card.innerHTML=
       '<div class="scan-ticker"><span class="scan-signal" title="'+esc(gr.l)+'" style="background:'+gr.c+'22;border:1.5px solid '+gr.c+';color:'+gr.c+'">'+esc(gr.g)+'</span>'+esc(r.ticker)+
       (r.overbought?'<span class="overbought-badge">⚠️ מתוחה</span>':'')+'</div>'+
-      '<div class="scan-rsi">'+num('RSI: '+esc(r.rsi)+' · $'+esc(r.price))+'</div>'+
+      '<div class="scan-rsi">'+num('RSI: '+esc(r.rsi)+' · '+esc(curSym(r.currency))+esc(r.price))+'</div>'+
       sparkSvg(r.spark)+
       (pats?'<div class="pat-row">'+pats+'</div>':'')+
       '<div class="scan-signals">'+(r.signals||[]).map(s=>'<span class="sig '+(String(s).includes('נמוך')?'sig-green':String(s).includes('גבוה')?'sig-red':'sig-blue')+'">'+esc(s)+'</span>').join('')+'</div>';
@@ -1735,41 +1758,64 @@ function assess(price,m9,m20,m150,m200,rv,pe,sector){
   else{grade='D';color='var(--dn)';label='חלש';}
   // הבאנר נגזר מאותו ציון בדיוק, ולכן לא יכול לסתור את האות
   const c=s>=6?'green':s>=2?'yellow':'red';
-  const l=s>=6?'פוטנציאל קנייה':s>=2?'תמונה מעורבת':'זהירות — חולשה';
+  const l=s>=6?'תמונה חיובית':s>=2?'תמונה מעורבת':'זהירות — חולשה';
   return{score:s,grade,color,label,c,l,rs};
 }
-function calcFV(eps,pe,price,growth,growthSource){
-  if(!eps||eps<=0)return null;
-  let fairPE;
-  if(growth&&growth>0){
-    fairPE=Math.max(12,Math.min(growth*100,45));
-  }else{
-    fairPE=Math.min(pe||20,25);
-  }
-  const fv=parseFloat((eps*fairPE).toFixed(2));
-  const diff=parseFloat(((price-fv)/fv*100).toFixed(1));
-  let label,color;
-  if(diff>20){label='יקרה מאוד';color='var(--dn)';}
-  else if(diff>5){label='יקרה קצת';color='var(--warn)';}
-  else if(diff<-20){label='זולה מאוד';color='var(--up)';}
-  else if(diff<-5){label='זולה קצת';color='var(--up)';}
-  else{label='שווי הוגן';color='var(--alt)';}
-  // מציינים במפורש על מה החישוב נשען — צמיחת רווחים וצמיחת הכנסות הן מדדים שונים
-  const basis=(growth&&growth>0)?(growthSource==='revenue'?'לפי צמיחת הכנסות':'לפי צמיחת רווחים'):'לפי מכפיל נוכחי';
-  return{fv,diff,label,color,basis};
+// ── יעד האנליסטים במקום "FAIR VALUE".
+// מה שהיה כאן: רווח למניה כפול אחוז הצמיחה של רבעון בודד. הכלל הזה הכריז
+// על AAPL "יקרה מאוד (171%)", ובמניה בלי נתון צמיחה הוא הכפיל את הרווח
+// במכפיל הנוכחי, כלומר החזיר את המחיר עצמו וקרא לו "שווי הוגן". מספר
+// מעגלי או קיצוני אינו הערכת שווי. במקומו מוצג נתון שיש לו מקור: ממוצע
+// וטווח היעדים שפרסמו האנליסטים, עם מספרם. diff = המחיר מול היעד. ──
+function analystTarget(json,price){
+  const m=json&&json.target_mean,n=json&&json.target_n;
+  if(!(m>0)||!(price>0)||!(n>=3))return null;
+  const lo=json.target_low>0?json.target_low:null,hi=json.target_high>0?json.target_high:null;
+  return{fv:m,n:n,lo:lo,hi:hi,
+    diff:parseFloat(((price-m)/m*100).toFixed(1)),
+    upside:parseFloat(((m-price)/price*100).toFixed(1))};
 }
-function fmt(n){
+// ── ATR(14) בהחלקת Wilder: כמה המניה זזה ביום רגיל. זה מה שנותן משמעות
+// למרחק הסטופ — סטופ של 2% הוא רחוק במניה אחת ורעש יומי באחרת. ──
+function atr(H,L,C,p=14){
+  const tr=[];let prev=null;
+  for(let i=0;i<(C||[]).length;i++){
+    if(H[i]==null||L[i]==null||C[i]==null)continue;
+    tr.push(prev==null?H[i]-L[i]:Math.max(H[i]-L[i],Math.abs(H[i]-prev),Math.abs(L[i]-prev)));
+    prev=C[i];
+  }
+  if(tr.length<=p)return null;
+  let v=tr.slice(0,p).reduce((a,b)=>a+b,0)/p;
+  for(let i=p;i<tr.length;i++)v=(v*(p-1)+tr[i])/p;
+  return v;
+}
+// ── חוזק יחסי: המניה מול המדד על אותם תאריכים בדיוק. עלייה של 8% היא
+// חולשה כשהשוק עלה 12%, וזה לא נראה בשום מקום אחר במסך. ──
+function relStrength(c,l,bc,bl,days){
+  const al=alignByDate(c,l,bc,bl),n=al.a.length;
+  if(n<=days)return null;
+  const pct=x=>(x[n-1]/x[n-1-days]-1)*100;
+  const s=pct(al.a),b=pct(al.b);
+  return{stock:s,bench:b,diff:s-b};
+}
+function earningsText(d){
+  if(d==null||isNaN(d))return '—';
+  if(d<0)return 'פורסם לאחרונה';
+  return d===0?'היום':d===1?'מחר':'בעוד '+d+' ימים';
+}
+function fmt(n,sym){
   if(n==null||isNaN(n))return'—';
+  const c=sym==null?'$':sym;
   const a=Math.abs(n),sign=n<0?'-':'';
-  if(a>=1e12)return sign+'$'+(a/1e12).toFixed(2)+'T';
-  if(a>=1e9)return sign+'$'+(a/1e9).toFixed(2)+'B';
-  if(a>=1e6)return sign+'$'+(a/1e6).toFixed(2)+'M';
-  return sign+'$'+a.toFixed(0);
+  if(a>=1e12)return sign+c+(a/1e12).toFixed(2)+'T';
+  if(a>=1e9)return sign+c+(a/1e9).toFixed(2)+'B';
+  if(a>=1e6)return sign+c+(a/1e6).toFixed(2)+'M';
+  return sign+c+a.toFixed(0);
 }
 
 // ── AI — כניסה על פריצה, שרשרת יעדים עם אחוז ממחיר הפריצה. JavaScript מחשב, AI רק מנסח ──
 async function getAI(data){
-  const {ticker,price,rsiVal,m9,m20,sg,zs,zsDaily,bullPct,bearPct,pe,lows,sector,weekHigh,weekLow,change5dPct,relVolume,daysToEarnings,twinStats}=data;
+  const {ticker,price,rsiVal,m9,m20,sg,zs,zsDaily,bullPct,bearPct,pe,lows,sector,weekHigh,weekLow,change5dPct,relVolume,daysToEarnings,twinStats,atrVal,m200}=data;
   const priceNum=parseFloat(price);
   const rnd=v=>parseFloat(v.toFixed(priceNum<1?4:2));
 
@@ -1836,7 +1882,7 @@ async function getAI(data){
       const mt=rnd(breakLevel+(breakLevel-rangeBottom));
       targets=[{p:mt,pct:parseFloat(((mt-entry)/entry*100).toFixed(2)),str:'יעד מדוד',tf:null,confirmed:false}];
     }
-    headline=distToBreakPct<=0.3?'נוגע בפריצה':'נדרשת פריצה מעל $'+breakLevel;
+    headline=distToBreakPct<=0.3?'נוגע בפריצה':'נדרשת פריצה מעל '+CUR+breakLevel;
   }else{
     openField=true;
     entry=rnd(priceNum);
@@ -1890,7 +1936,7 @@ async function getAI(data){
   // ולכן חוסר נתון התחזה ל"נייטרלי" — סיווג, לא היעדר סיווג. ──
   const _haveRSI=(rsiVal!=null&&!isNaN(rsiVal));
   const rsiTxt=!_haveRSI?RSI_UNAVAILABLE
-    :(rsiVal<RSI_OVERSOLD?'נמוך — אזור קנייה':rsiVal>RSI_OVERBOUGHT?'גבוה — אזור מכירה':'נייטרלי');
+    :(rsiVal<RSI_OVERSOLD?'נמוך — אזור מכירת יתר':rsiVal>RSI_OVERBOUGHT?'גבוה — אזור קניית יתר':'נייטרלי');
 
   const ltCtx=window.__ltContext||null;
   // מחושב אחרי invalidation למטה — מוצהר כאן כדי שיהיה זמין ל-aiFacts
@@ -2006,18 +2052,28 @@ async function getAI(data){
 
   // בניית הטקסט להצגה
   const riskPct=entry>0?parseFloat(((entry-stop)/entry*100).toFixed(2)):null;
-  let out='מגמה: '+(trendText||trend)+'\n';
+  // המגמה המחושבת נשענת על ממוצעים של 9 ו-20 ימים בלבד. בלי לומר זאת, "יורד"
+  // הופיע מעל מניה שנמצאת גבוה מעל ממוצע 200 הימים, וזה נקרא כסתירה.
+  let out=(trendText?'מגמה: '+trendText:'מגמה קצרת טווח: '+trend)+'\n';
+  if(m200>0){
+    const g=(priceNum/m200-1)*100;
+    out+='מגמה ארוכת טווח: המחיר '+num(Math.abs(g).toFixed(1)+'%')+(g>=0?' מעל':' מתחת ל')+(g>=0?' ממוצע 200 הימים':'ממוצע 200 הימים')+'\n';
+  }
   if(!trendText)out+=aiFailureText(aiFailInfo)+'\n';
   out+='\n';
-  out+='כניסה: '+num('$'+entry)+(openField?' (מחיר נוכחי)':' (מעל הפריצה '+num('$'+breakLevel)+')')+'\n';
-  out+='סטופ: '+num('$'+stop)+(riskPct!=null?' (סיכון '+num(riskPct+'%')+')':'')+(stopCapped?' — נחסם ב-12%, התמיכה הקרובה רחוקה מדי':'')+'\n';
+  out+='כניסה: '+num(CUR+entry)+(openField?' (מחיר נוכחי)':' (מעל הפריצה '+num(CUR+breakLevel)+')')+'\n';
+  out+='סטופ: '+num(CUR+stop)+(riskPct!=null?' (סיכון '+num(riskPct+'%')+')':'')+(stopCapped?' — נחסם ב-12%, התמיכה הקרובה רחוקה מדי':'')+'\n';
+  if(atrVal>0&&riskAmt>0){
+    const x=riskAmt/atrVal;
+    out+='מרחק הסטופ: '+num(x.toFixed(1))+' תנודות יומיות ממוצעות'+(x<1?' — בתוך התנועה הרגילה של יום אחד':'')+'\n';
+  }
   if(distToBreakPct!==null){
     out+='מרחק לפריצה: '+(distToBreakPct<=0?'הגיע':num(distToBreakPct+'%'))+'\n';
   }
   if(targets.length){
     out+='\nיעדים (אחוז ממחיר הכניסה, וסיכוי מול סיכון לכל יעד):\n';
     targets.forEach((t,i)=>{
-      out+='יעד '+(i+1)+' ('+t.str+'): '+num('$'+t.p)+' · '+num('+'+t.pct+'%')+(t.rr!=null?' · סיכוי מול סיכון '+num(t.rr+':1'):'')+'\n';
+      out+='יעד '+(i+1)+' ('+t.str+'): '+num(CUR+t.p)+' · '+num('+'+t.pct+'%')+(t.rr!=null?' · סיכוי מול סיכון '+num(t.rr+':1'):'')+'\n';
     });
     if(maxPot!==null&&maxPot>=15){
       out+='\n🚀 פוטנציאל פריצה גדול: עד '+num('+'+maxPot+'%')+'\n';
@@ -2037,7 +2093,7 @@ async function getAI(data){
     out+='\nהישג רחוק — רמות שהמחיר נגע בהן בפועל, לא יעדים לעסקה:\n';
     reach.forEach(t=>{
       const when=heMonthYear(t.last);
-      out+='· '+num('$'+t.p)+' · '+num('+'+t.pct+'%')+' מהכניסה'+
+      out+='· '+num(CUR+t.p)+' · '+num('+'+t.pct+'%')+' מהכניסה'+
            (t.tf?' · '+t.tf:'')+
            (when?' · המחיר היה שם לאחרונה ב'+when:'')+'\n';
     });
@@ -2048,7 +2104,7 @@ async function getAI(data){
   // סיכוי-סיכון של 67:1. הרמה עצמה מעניינת; היא פשוט אינה יעד לעסקה. ──
   if(ltCtx&&ltCtx.ltHigh&&entry&&ltCtx.ltHigh>entry*1.02){
     const away=((ltCtx.ltHigh-entry)/entry*100).toFixed(1);
-    out+='\nלהקשר בלבד — שיא '+(ltCtx.ltYears||5)+' שנים: '+num('$'+ltCtx.ltHigh)+
+    out+='\nלהקשר בלבד — שיא '+(ltCtx.ltYears||5)+' שנים: '+num(CUR+ltCtx.ltHigh)+
          ' ('+num(away+'%')+' מעל הכניסה). '+seg('רמה היסטורית, לא יעד לעסקה')+'\n';
   }
   out+='\nסיכום: '+sg.l;
@@ -2060,12 +2116,14 @@ async function getSentiment(ticker){
   try{
     const r=await fetch(API+'/sentiment/'+ticker);const d=await r.json();
     if(d.error)return null;
+    // קרנות סל ומניות בלי סיקור: "0 אנליסטים" עם פס ריק אינו מידע
+    if(!(d.votes&&d.votes.total)){document.getElementById('sentCard').style.display='none';return d;}
     const bull=d.bull_pct||0,bear=d.bear_pct||0,neutral=d.neutral_pct||0,total=d.votes?.total||0;
     document.getElementById('sentCard').innerHTML=
-      '<div class="sentiment-header"><div class="sentiment-title">🐂 שורים / 🐻 דובים</div><div class="sentiment-analysts">'+total+' אנליסטים</div></div>'+
+      '<div class="sentiment-header"><div class="sentiment-title">🐂 שורים / 🐻 דובים</div><div class="sentiment-analysts">'+total+' אנליסטים · החודש</div></div>'+
       '<div class="sentiment-bar-wrap"><div class="sentiment-bar-bull" style="width:'+bull+'%">'+(bull>10?bull+'%':'')+'</div><div class="sentiment-bar-neutral" style="width:'+neutral+'%">'+(neutral>10?neutral+'%':'')+'</div><div class="sentiment-bar-bear" style="width:'+bear+'%">'+(bear>10?bear+'%':'')+'</div></div>'+
-      '<div class="sentiment-labels"><span class="sentiment-label-bull">🐂 '+bull+'% שורים</span><span class="sentiment-label-neutral">Hold '+neutral+'%</span><span class="sentiment-label-bear">'+bear+'% דובים 🐻</span></div>'+
-      '<div class="sentiment-votes"><span class="vote-chip">💪 Strong Buy: '+(d.votes?.strong_buy||0)+'</span><span class="vote-chip">✅ Buy: '+(d.votes?.buy||0)+'</span><span class="vote-chip">⏸️ Hold: '+(d.votes?.hold||0)+'</span><span class="vote-chip">⚠️ Sell: '+(d.votes?.sell||0)+'</span><span class="vote-chip">🚨 Strong Sell: '+(d.votes?.strong_sell||0)+'</span></div>'+
+      '<div class="sentiment-labels"><span class="sentiment-label-bull">🐂 '+bull+'% שורים</span><span class="sentiment-label-neutral">החזקה '+neutral+'%</span><span class="sentiment-label-bear">'+bear+'% דובים 🐻</span></div>'+
+      '<div class="sentiment-votes"><span class="vote-chip">קנייה חזקה: '+(d.votes?.strong_buy||0)+'</span><span class="vote-chip">קנייה: '+(d.votes?.buy||0)+'</span><span class="vote-chip">החזקה: '+(d.votes?.hold||0)+'</span><span class="vote-chip">מכירה: '+(d.votes?.sell||0)+'</span><span class="vote-chip">מכירה חזקה: '+(d.votes?.strong_sell||0)+'</span></div>'+
       (d.short_pct_float?'<div class="short-row"><span class="short-label">אחוז שורט</span><span class="short-val">'+d.short_pct_float+'%</span></div>':'');
     return d;
   }catch(e){document.getElementById('sentCard').style.display='none';return null;}
@@ -2075,7 +2133,7 @@ function ahHtml(ah){
   if(!ah||ah.price==null)return'';
   const pct=ah.changePct||0,up=pct>=0;
   const label=ah.state==='PRE'?'טרום-מסחר':'לאחר המסחר';
-  return '<div class="ah-badge '+(up?'up':'down')+'">'+label+': $'+ah.price.toFixed(2)+' ('+(up?'▲':'▼')+' '+Math.abs(pct).toFixed(2)+'%)</div>';
+  return '<div class="ah-badge '+(up?'up':'down')+'">'+label+': '+CUR+ah.price.toFixed(2)+' ('+(up?'▲':'▼')+' '+Math.abs(pct).toFixed(2)+'%)</div>';
 }
 // ── תגי אירוע למניה המנותחת (שיא/שפל 52 שבועות, חציית ממוצע נע 200, RSI קיצוני).
 // הכל מחושב מנתונים שכבר בזיכרון — בלי שום קריאת רשת נוספת. עד 3 תגים, לפי עדיפות. ──
@@ -2199,14 +2257,14 @@ function computeEventBadges(price,weekHigh,weekLow,prevClose,prevM200,lm200,rv_)
 function computeArchetype(rv_,fvData,grade,price,weekHigh,weekLow,dividendPct,growthVal){
   if(rv_!=null&&!isNaN(rv_)&&weekHigh!=null&&rv_>=75&&price>=weekHigh*0.98)
     return{icon:'🚀',name:'הפרא הפראי',desc:'מומנטום רותח, ממש קרובה לשיא של 52 שבועות'};
-  if(fvData&&fvData.diff<=-15&&(grade==='A'||grade==='B'))
-    return{icon:'💎',name:'היהלום הגולמי',desc:'נסחרת מתחת לשווי ההוגן, עם יסודות חזקים'};
-  if(fvData&&fvData.diff>=25)
-    return{icon:'🎭',name:'השחקן',desc:'נסחרת הרבה מעל השווי ההוגן המחושב'};
+  if(fvData&&fvData.diff<=-20&&(grade==='A'||grade==='B'))
+    return{icon:'💎',name:'היהלום הגולמי',desc:'נסחרת הרבה מתחת ליעד האנליסטים, עם תמונה טכנית חיובית'};
+  if(fvData&&fvData.diff>=10)
+    return{icon:'🎭',name:'השחקן',desc:'נסחרת מעל היעד הממוצע של האנליסטים'};
   if(rv_!=null&&!isNaN(rv_)&&rv_<=RSI_OVERSOLD)
     return{icon:'🧊',name:'הקרחון',desc:'באזור מכירת יתר — שקטה כרגע מתחת לפני השטח'};
   if(dividendPct!=null&&dividendPct>=2.5&&(grade==='A'||grade==='B'))
-    return{icon:'🛡️',name:'השומר הזהיר',desc:'דיבידנד יציב לצד יסודות בריאים'};
+    return{icon:'🛡️',name:'השומר הזהיר',desc:'דיבידנד גבוה לצד תמונה טכנית חיובית'};
   if(growthVal!=null&&growthVal>=0.25)
     return{icon:'⚡️',name:'הרודף המהיר',desc:'צמיחה דו-ספרתית גבוהה מניעה את המניה'};
   if(grade==='A'&&weekHigh!=null&&price>=weekHigh*0.95&&rv_!=null&&!isNaN(rv_)&&rv_>=40&&rv_<=65)
@@ -2219,8 +2277,8 @@ function buildDNAStats(d){
     color:(d.rsi>RSI_OVERBOUGHT?'#f87171':d.rsi<RSI_OVERSOLD?'#4ade80':'#ffffff')});
   if(d.fvData){
     const diff=d.fvData.diff;
-    stats.push({label:'משווי הוגן',value:(diff>=0?'+':'')+diff+'%',
-      color:(diff>5?'#f87171':diff<-5?'#4ade80':'#fbbf24')});
+    stats.push({label:'מול יעד אנליסטים',value:(diff>=0?'+':'')+diff+'%',
+      color:'#8b9cc4'});
   }
   if(d.dividendPct!=null)
     stats.push({label:'תשואת דיבידנד',value:d.dividendPct.toFixed(2)+'%',color:'#a3e635'});
@@ -2285,13 +2343,13 @@ function drawDNACard(canvas,d){
   ctx.fillText(dnaTruncate(d.name,28),W/2,320);
 
   ctx.fillStyle='#ffffff';ctx.font='700 64px "JetBrains Mono", monospace';
-  ctx.fillText('$'+Number(d.price).toFixed(2),W/2,410);
+  ctx.fillText(CUR+Number(d.price).toFixed(2),W/2,410);
   ctx.fillStyle=d.isUp?'#4ade80':'#f87171';ctx.font='700 32px Inter, sans-serif';
   ctx.fillText((d.isUp?'▲ ':'▼ ')+Math.abs(d.ch)+'% היום',W/2,455);
 
   ctx.direction='rtl';
   ctx.fillStyle=gcolor;ctx.font='600 28px Inter, sans-serif';
-  ctx.fillText('ציון בריאות: '+d.grade+' · '+d.gradeLabel,W/2,500);
+  ctx.fillText('ציון כללי: '+d.grade+' · '+d.gradeLabel,W/2,500);
 
   const archY=550,archH=270;
   dnaRoundRect(ctx,90,archY,W-180,archH,20);
@@ -2400,7 +2458,10 @@ function computeMonteCarlo(closes,price,numSims,numDays,seedKey){
   const mu=rets.reduce((a,b)=>a+b,0)/rets.length;
   const variance=rets.reduce((a,b)=>a+(b-mu)*(b-mu),0)/rets.length;
   const sigma=Math.sqrt(variance);
-  const drift=mu-0.5*variance;
+  // mu הוא ממוצע התשואות הלוגריתמיות, ולכן כבר כולל את תיקון ה-σ²/2.
+  // הפחתה נוספת הטתה את כל התרחישים מטה: במניה עם תנודה יומית של 3%
+  // החציון ל-90 יום יצא נמוך בכ-4% מהמגמה שהמודל אמור להמשיך.
+  const drift=mu;
   // ── מחולל אקראי עם זרע קבוע. עם Math.random כל פתיחה של החלון החזירה
   // מספרים אחרים לאותה מניה באותו יום: נמדדו שש הרצות על NVDA והאחוזון
   // ה-90 נע בין 260.06 ל-270.61 — פער של 4.7% מהמחיר, שהוצג עד רמת הסנט.
@@ -2481,8 +2542,8 @@ async function openMonteCarlo(){
       '<div class="dna-modal-head"><div class="dna-modal-title">🔮 עתידים אפשריים — '+esc(tkr)+'</div>'+
       '<button class="dna-close" id="mcCloseBtn">✕</button></div>'+
       '<div class="tf-group mc-range" id="mcRange">'+
-        '<button class="tf-btn active" data-d="30">30 ימים</button>'+
-        '<button class="tf-btn" data-d="90">90 ימים</button>'+
+        '<button class="tf-btn active" data-d="30">30 ימי מסחר</button>'+
+        '<button class="tf-btn" data-d="90">90 ימי מסחר</button>'+
       '</div>'+
       '<div style="position:relative;height:260px"><canvas id="mcCanvas"></canvas></div>'+
       '<div class="mc-summary" id="mcSummary"></div>'+
@@ -2517,16 +2578,16 @@ async function openMonteCarlo(){
       options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
         plugins:{legend:{display:false},tooltip:{backgroundColor:cssVar('--raised'),titleColor:cssVar('--strong'),
           bodyColor:cssVar('--txt2'),borderColor:cssVar('--line2'),borderWidth:1,padding:10,cornerRadius:10,
-          callbacks:{label:c=>'$'+c.parsed.y.toFixed(2)}}},
+          callbacks:{label:c=>CUR+c.parsed.y.toFixed(2)}}},
         scales:{
           x:{ticks:{color:tc,maxTicksLimit:7,font:{size:11}},grid:{color:gc}},
-          y:{ticks:{color:tc,font:{size:11},callback:v=>'$'+v.toFixed(0)},grid:{color:gc}}
+          y:{ticks:{color:tc,font:{size:11},callback:v=>CUR+v.toFixed(0)},grid:{color:gc}}
         }}
     });
     const lo10=mc.p10[nDays],hi90=mc.p90[nDays],lo25=mc.p25[nDays],hi75=mc.p75[nDays],med=mc.p50[nDays];
     document.getElementById('mcSummary').innerHTML=
-      'ב-80% מהתרחישים, בעוד '+nDays+' ימי מסחר המחיר צפוי להיות בין <b>$'+lo10.toFixed(2)+'</b> ל-<b>$'+hi90.toFixed(2)+'</b>'+
-      '<br>חציון התרחישים: <b style="color:var(--accent)">$'+med.toFixed(2)+'</b> · טווח מצומצם (50% מהתרחישים): '+num('$'+lo25.toFixed(2)+'–$'+hi75.toFixed(2));
+      'ב-80% מהתרחישים, בעוד '+nDays+' ימי מסחר המחיר נמצא בין <b>'+CUR+lo10.toFixed(2)+'</b> ל-<b>'+CUR+hi90.toFixed(2)+'</b>'+
+      '<br>חציון התרחישים: <b style="color:var(--accent)">'+CUR+med.toFixed(2)+'</b> · טווח מצומצם (50% מהתרחישים): '+num(CUR+lo25.toFixed(2)+'–'+CUR+hi75.toFixed(2));
   }
   render(30);
   document.getElementById('mcRange').addEventListener('click',e=>{
@@ -2786,7 +2847,7 @@ async function openTimeMachine(){
     }catch(e){return null;}
   }
 
-  function fmtMoney(v){return '$'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}
+  function fmtMoney(v){return CUR+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}
   function fmtDate(s){
     try{const dt=new Date(s);return dt.toLocaleDateString('he-IL',{year:'numeric',month:'short',day:'numeric'});}
     catch(e){return s;}
@@ -2794,9 +2855,10 @@ async function openTimeMachine(){
   function fmtYears(y){
     const totalMonths=Math.round(y*12);
     const yy=Math.floor(totalMonths/12),mm=totalMonths%12;
-    if(yy<=0)return mm+' חודשים';
-    if(mm===0)return yy+' שנים';
-    return yy+' שנים ו-'+mm+' חודשים';
+    const M=mm===1?'חודש':mm+' חודשים',Y=yy===1?'שנה':yy===2?'שנתיים':yy+' שנים';
+    if(yy<=0)return mm===0?'פחות מחודש':M;
+    if(mm===0)return Y;
+    return Y+(mm===1?' וחודש':' ו-'+M);
   }
 
   function render(){
@@ -2804,7 +2866,10 @@ async function openTimeMachine(){
     const n=curData.closes.length;
     const maxIdx=Math.max(0,n-2);
     curIdx=Math.min(curIdx,maxIdx);
-    const tm=computeTimeMachine(curData.closes,curData.labels,curIdx,curAmount);
+    // תשואה כוללת מהסדרה המתואמת לדיבידנדים, ומחיר כניסה מהמחיר שנסחר בפועל
+    const adj=Array.isArray(curData.adj_closes)&&curData.adj_closes.length===n?curData.adj_closes:null;
+    const tm=computeTimeMachine(adj||curData.closes,curData.labels,curIdx,curAmount);
+    if(tm&&adj&&curData.closes[curIdx]>0){tm.startPrice=curData.closes[curIdx];tm.shares=curAmount/tm.startPrice;}
     if(!tm){
       body.innerHTML='<div class="tm-loading">אין מספיק נתונים לחשב עבור התאריך הזה.</div>';
       return;
@@ -2826,12 +2891,12 @@ async function openTimeMachine(){
       '<div class="tm-hero-sub">'+num((up?'+':'')+tm.totalReturnPct.toFixed(1)+'%')+' מאז '+esc(fmtDate(tm.startDate))+'</div></div>'+
       '<div class="tm-results">'+
         '<div class="tm-result-card"><div class="tm-result-label">מניות שנקנו</div><div class="tm-result-value">'+tm.shares.toFixed(3)+'</div></div>'+
-        '<div class="tm-result-card"><div class="tm-result-label">מחיר כניסה</div><div class="tm-result-value">$'+tm.startPrice.toFixed(2)+'</div></div>'+
+        '<div class="tm-result-card"><div class="tm-result-label">מחיר כניסה</div><div class="tm-result-value">'+CUR+tm.startPrice.toFixed(2)+'</div></div>'+
         '<div class="tm-result-card"><div class="tm-result-label">תשואה שנתית (CAGR)</div><div class="tm-result-value" style="color:'+(tm.cagr!=null&&tm.cagr>=0?'var(--up)':tm.cagr!=null?'var(--dn)':'var(--txt3)')+'">'+(tm.cagr!=null?num((tm.cagr>=0?'+':'')+tm.cagr.toFixed(1)+'%'):'—')+'</div></div>'+
         '<div class="tm-result-card"><div class="tm-result-label">תקופת החזקה</div><div class="tm-result-value" style="font-size:13px">'+fmtYears(tm.years)+'</div></div>'+
       '</div>'+
       '<div style="position:relative;height:220px"><canvas id="tmCanvas"></canvas></div>'+
-      '<div class="dna-hint">⚠️ מבוסס על נתוני מחירי סגירה היסטוריים בפועל (ללא דיבידנדים) — לצורכי המחשה בלבד, אינו תחזית, המלצה או ייעוץ השקעות. ביצועי עבר אינם מעידים על העתיד.</div>';
+      '<div class="dna-hint">⚠️ '+(adj?'התשואה כוללת השקעה מחדש של דיבידנדים, לפני מס ועמלות':'מבוסס על מחירי סגירה, ללא דיבידנדים')+' — לצורכי המחשה בלבד, אינו תחזית, המלצה או ייעוץ השקעות. ביצועי עבר אינם מעידים על העתיד.</div>';
 
     const gc=cssVar('--line'),tc=cssVar('--txt3');
     if(tmChart)tmChart.destroy();
@@ -2846,7 +2911,7 @@ async function openTimeMachine(){
           callbacks:{label:c=>fmtMoney(c.parsed.y)}}},
         scales:{
           x:{ticks:{color:tc,maxTicksLimit:6,font:{size:10}},grid:{color:gc}},
-          y:{ticks:{color:tc,font:{size:11},callback:v=>'$'+Math.round(v).toLocaleString('en-US')},grid:{color:gc}}
+          y:{ticks:{color:tc,font:{size:11},callback:v=>CUR+Math.round(v).toLocaleString('en-US')},grid:{color:gc}}
         }}
     });
 
@@ -3006,7 +3071,7 @@ async function updatePrice(){
     const pe=document.querySelector('.company-price-value');const ce=document.querySelector('.company-price-change');
     if(pe){
       const prevTick=window.__lastTick;
-      pe.textContent='$'+p.toFixed(2);
+      pe.textContent=CUR+p.toFixed(2);
       if(prevTick!=null&&prevTick!==p){
         pe.classList.remove('price-flash-up','price-flash-down');
         void pe.offsetWidth;
@@ -3041,8 +3106,8 @@ function markPlanStale(livePrice){
     if(note)note.remove();
     return;
   }
-  const txt='⏱ התוכנית למטה חושבה על מחיר '+num('$'+at.toFixed(2))+
-            ', והמחיר עכשיו '+num('$'+livePrice.toFixed(2))+
+  const txt='⏱ התוכנית למטה חושבה על מחיר '+num(CUR+at.toFixed(2))+
+            ', והמחיר עכשיו '+num(CUR+livePrice.toFixed(2))+
             ' ('+num((drift>=0?'+':'')+drift.toFixed(1)+'%')+'). '+
             'הרמות עצמן לא השתנו, המרחקים אליהן כן.';
   if(!note){
@@ -3052,6 +3117,38 @@ function markPlanStale(livePrice){
     box.insertBefore(note,box.firstChild);
   }
   note.textContent=txt;
+}
+
+// ── כרטיס יעד האנליסטים. הסימון מראה איפה המחיר בתוך טווח היעדים. בכוונה
+// בלי ירוק ואדום ובלי "זולה/יקרה": אלה תחזיות של אחרים, לא איתות שלנו. ──
+function targetCardHtml(f,price){
+  const has=f.lo!=null&&f.hi!=null&&f.hi>f.lo;
+  const pos=v=>Math.max(0,Math.min(100,(v-f.lo)/(f.hi-f.lo)*100));
+  const gap=f.upside>=0?num(f.upside.toFixed(1)+'%')+' מעל המחיר':num(Math.abs(f.upside).toFixed(1)+'%')+' מתחת למחיר';
+  return '<div style="padding:1.25rem;border-radius:14px;background:var(--surface);border:1px solid var(--line)">'+
+    '<div style="font-size:11px;color:var(--txt3);margin-bottom:6px">יעד אנליסטים ממוצע · 12 חודשים</div>'+
+    '<div style="font-size:18px;font-weight:700">'+num(CUR+f.fv.toFixed(2))+' <span style="font-size:12px;font-weight:500;color:var(--txt2)">'+gap+'</span></div>'+
+    (has?'<div dir="ltr" style="position:relative;height:4px;border-radius:2px;background:var(--line2);margin:14px 0 8px">'+
+      '<span style="position:absolute;top:-4px;width:2px;height:12px;background:var(--txt3);left:'+pos(f.fv).toFixed(1)+'%"></span>'+
+      '<span style="position:absolute;top:-3px;width:10px;height:10px;margin-left:-5px;border-radius:50%;background:var(--accent);left:'+pos(price).toFixed(1)+'%"></span></div>'+
+      '<div dir="ltr" style="display:flex;justify-content:space-between;font-size:11px;color:var(--txt2);font-family:var(--mono)"><span>'+CUR+f.lo.toFixed(0)+'</span><span>'+CUR+f.hi.toFixed(0)+'</span></div>':'')+
+    '<div style="font-size:10.5px;color:var(--txt3);margin-top:6px">'+f.n+' אנליסטים'+(has?' · העיגול הוא המחיר הנוכחי':'')+' · תחזית שלהם, לא הערכה שלנו</div></div>';
+}
+// ── נטען אחרי המסך ולא מעכב אותו. המדד מיוצג על ידי SPY, ומניה שאינה
+// נסחרת בדולרים לא מושווית אליו: הפרש שערי מטבע היה מתחפש לביצועים. ──
+async function loadRelStrength(t,d,lb,currency){
+  const hide=()=>{const c=document.getElementById('relCard');if(c&&currentTicker===t)c.style.display='none';};
+  if(t==='SPY'||(currency!==undefined&&currency!=='USD')){hide();return;}
+  try{
+    const b=await(await fetch(API+'/stock/SPY')).json();
+    if(currentTicker!==t)return;
+    const x=b&&b.closes?relStrength(d,lb,b.closes,b.labels,63):null;
+    const v=document.getElementById('relVal'),sub=document.getElementById('relSub');
+    if(!x||!v||!sub){hide();return;}
+    const f=n=>num((n>=0?'+':'')+n.toFixed(1)+'%');
+    v.textContent=f(x.diff);v.classList.add(x.diff>=0?'up':'down');
+    sub.textContent='המניה '+f(x.stock)+' · המדד '+f(x.bench);
+  }catch(e){hide();}
 }
 
 // ── ANALYZE ──
@@ -3080,6 +3177,7 @@ async function analyze(){
     const json=await res.json();
     if(json.error)throw new Error(json.error);
     let live=null;try{const lp=await pres.json();if(!lp.error)live=lp;}catch(e){}
+    CUR=curSym(json.currency===undefined?'USD':json.currency);
     const d=json.closes,lb=json.labels,highs=json.highs||null,lows=json.lows||null;
     const m9v=ma(d,9),m20v=ma(d,20),m150v=ma(d,150),m200v=ma(d,200),rv=rsi(d);
     const closes_clean=d.filter(v=>v!==null);
@@ -3112,7 +3210,9 @@ async function analyze(){
     const change5dPct=closes_clean.length>5?parseFloat(((price-closes_clean[closes_clean.length-6])/closes_clean[closes_clean.length-6]*100).toFixed(2)):null;
     const vols_clean=(json.volumes||[]).filter(v=>v!=null);
     let relVolume=null;
-    if(vols_clean.length>20){
+    // בזמן מסחר הנר האחרון מכיל רק חלק מהיום, ומול ממוצע של ימים מלאים הוא
+    // תמיד נראה "נפח חלש". עד הסגירה אין מה להשוות.
+    if(vols_clean.length>20&&!usMarketOpen()){
       const latestVol=vols_clean[vols_clean.length-1];
       const prevVols=vols_clean.slice(-21,-1); // 20 ימי המסחר הקודמים, בלי היום האחרון
       const avgVol=prevVols.reduce((a,b)=>a+b,0)/prevVols.length;
@@ -3157,7 +3257,8 @@ async function analyze(){
     const sg=assess(price,lm9,lm20,lm150,lm200,rv_,json.pe_ratio,json.sector);
     const gradeData=sg;  // אותו ניקוד בדיוק — הבאנר והאות לא יכולים לסתור
     const growthVal=(json.earnings_growth!=null?json.earnings_growth:json.revenue_growth);
-    const fvData=calcFV(json.eps,json.pe_ratio,price,growthVal,json.growth_source);
+    const fvData=analystTarget(json,price);
+    const atrVal=(highs&&lows)?atr(highs,lows,d):null;
     const gc=cssVar('--line'),tc=cssVar('--txt3');
 
     // לתצוגה: 4 האזורים החזקים ביותר, ממוינים לפי מחיר
@@ -3184,22 +3285,28 @@ async function analyze(){
       '<div class="company-header"><div class="trend-bg">'+trendBgSvg(d)+'</div>'+
       '<div><div class="company-name">'+esc(json.name||t)+'</div><div class="company-ticker">'+esc(t)+(json.country?' · '+esc(json.country):'')+'</div>'+
       '<div class="company-tags">'+(json.sector?'<span class="tag">'+esc(json.sector)+'</span>':'')+(json.employees?'<span class="tag">'+esc(Number(json.employees).toLocaleString())+' עובדים</span>':'')+'</div></div>'+
-      '<div><div class="company-price-value"><span class="live-dot" id="priceLiveDot" title="ירוק פועם = מחיר מתעדכן בזמן אמת · אפור = השוק סגור, מוצג ערך אחרון"></span> $'+price.toFixed(2)+'</div><div class="company-price-change '+(isUp?'up':'down')+'">'+(isUp?'▲':'▼')+' '+Math.abs(ch)+'% היום</div><div id="ahBadge">'+ahHtml(live&&live.afterHours)+'</div>'+eventBadgesHtml+'</div>'+
+      '<div><div class="company-price-value"><span class="live-dot" id="priceLiveDot" title="ירוק פועם = מחיר מתעדכן בזמן אמת · אפור = השוק סגור, מוצג ערך אחרון"></span> '+CUR+price.toFixed(2)+'</div><div class="company-price-change '+(isUp?'up':'down')+'">'+(isUp?'▲':'▼')+' '+Math.abs(ch)+'% היום</div><div id="ahBadge">'+ahHtml(live&&live.afterHours)+'</div>'+eventBadgesHtml+'</div>'+
       '</div>'+
       '<div class="fundamentals">'+
-      '<div class="glass fund-card"><div class="fund-label">שווי שוק</div><div class="fund-value">'+fmt(json.market_cap)+'</div></div>'+
-      '<div class="glass fund-card"><div class="fund-label">P/E</div><div class="fund-value">'+(json.pe_ratio?json.pe_ratio.toFixed(1):'—')+'</div></div>'+
-      '<div class="glass fund-card"><div class="fund-label">EPS</div><div class="fund-value">'+(json.eps?'$'+json.eps.toFixed(2):'—')+'</div></div>'+
-      '<div class="glass fund-card"><div class="fund-label">52W גבוה</div><div class="fund-value">'+(wHigh?'$'+wHigh.toFixed(2):'—')+'</div></div>'+
-      '<div class="glass fund-card"><div class="fund-label">52W נמוך</div><div class="fund-value">'+(wLow?'$'+wLow.toFixed(2):'—')+'</div></div>'+
+      '<div class="glass fund-card"><div class="fund-label">שווי שוק</div><div class="fund-value">'+fmt(json.market_cap,CUR)+'</div></div>'+
+      '<div class="glass fund-card"><div class="fund-label">מכפיל רווח (P/E)</div><div class="fund-value">'+(json.pe_ratio?json.pe_ratio.toFixed(1):'—')+'</div></div>'+
+      '<div class="glass fund-card"><div class="fund-label">רווח למניה (EPS)</div><div class="fund-value">'+(json.eps?CUR+json.eps.toFixed(2):'—')+'</div></div>'+
+      '<div class="glass fund-card"><div class="fund-label">שיא 52 שבועות</div><div class="fund-value">'+(wHigh?CUR+wHigh.toFixed(2):'—')+'</div></div>'+
+      '<div class="glass fund-card"><div class="fund-label">שפל 52 שבועות</div><div class="fund-value">'+(wLow?CUR+wLow.toFixed(2):'—')+'</div></div>'+
       '<div class="glass fund-card"><div class="fund-label">דיבידנד</div><div class="fund-value">'+(json.dividend_pct?json.dividend_pct.toFixed(2)+'%':'—')+'</div></div>'+
       '</div>'+
       '<div style="display:grid;grid-template-columns:1fr'+(fvData?' 1fr':'')+';gap:12px;margin-bottom:1.5rem">'+
       '<div style="padding:1.25rem;border-radius:14px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.09);display:flex;align-items:center;gap:14px">'+
       '<div style="width:50px;height:50px;border-radius:10px;background:'+gradeData.color+'22;border:2px solid '+gradeData.color+';display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:700;color:'+gradeData.color+'">'+gradeData.grade+'</div>'+
-      '<div><div style="font-size:11px;color:rgba(255,255,255,0.3)">ציון בריאות</div><div style="font-size:15px;font-weight:600;color:'+gradeData.color+'">'+gradeData.label+'</div></div>'+
+      '<div><div style="font-size:11px;color:rgba(255,255,255,0.3)">ציון כללי · מגמה, RSI ומכפיל</div><div style="font-size:15px;font-weight:600;color:'+gradeData.color+'">'+gradeData.label+'</div></div>'+
       '</div>'+
-      (fvData?'<div style="padding:1.25rem;border-radius:14px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.09)"><div style="font-size:11px;color:rgba(255,255,255,0.3);margin-bottom:6px">FAIR VALUE</div><div style="font-size:18px;font-weight:700">$'+fvData.fv+'</div><div style="font-size:12px;font-weight:600;color:'+fvData.color+';margin-top:4px">'+fvData.label+' ('+Math.abs(fvData.diff)+'%)</div><div style="font-size:10px;color:rgba(255,255,255,0.3);margin-top:4px">'+fvData.basis+'</div></div>':'')+
+      (fvData?targetCardHtml(fvData,price):'')+
+      '</div>'+
+      '<div class="metrics">'+
+      '<div class="glass metric"><div class="metric-label">הדוח הרבעוני הבא</div><div class="metric-value" style="font-size:17px;font-family:inherit">'+earningsText(json.days_to_earnings)+'</div><div class="metric-sub">'+(json.days_to_earnings>=0&&json.days_to_earnings!=null&&json.days_to_earnings<=7?'צפויה תנודתיות סביב הדוח':'תאריך משוער')+'</div></div>'+
+      '<div class="glass metric"><div class="metric-label">תנודה יומית ממוצעת (ATR)</div><div class="metric-value" style="font-size:17px">'+(atrVal!=null?num(CUR+atrVal.toFixed(2)):'—')+'</div><div class="metric-sub">'+(atrVal!=null?num((atrVal/price*100).toFixed(1)+'%')+' מהמחיר':'אין מספיק נתונים')+'</div></div>'+
+      '<div class="glass metric" id="relCard"><div class="metric-label">מול S&amp;P 500 · 3 חודשים</div><div class="metric-value" id="relVal" style="font-size:17px">···</div><div class="metric-sub" id="relSub"></div></div>'+
+      '<div class="glass metric"><div class="metric-label">מכפיל עתידי</div><div class="metric-value" style="font-size:17px">'+(json.forward_pe>0?json.forward_pe.toFixed(1):'—')+'</div><div class="metric-sub">לפי תחזית הרווחים</div></div>'+
       '</div>'+
       '<div class="ai-card"><div class="ai-card-header"><span class="ai-badge">AI</span><span class="ai-card-title">ניתוח חכם — '+esc(t)+'</span></div>'+
       '<div id="aiText" class="ai-loading"><div class="ai-spinner"><svg width="16" height="16" viewBox="0 0 100 100"><polyline points="10,80 35,55 55,65 90,15" fill="none" stroke="'+cssVar('--accent')+'" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" pathLength="100" style="stroke-dasharray:100;stroke-dashoffset:100;animation:drawLine 1.2s ease-in-out infinite"/></svg></div>מנתח...</div></div>'+
@@ -3208,15 +3315,16 @@ async function analyze(){
       '<div class="signal-banner '+sg.c+'"><div class="signal-dot dot-'+sg.c+'"></div><div><div class="signal-title '+sg.c+'">ניתוח טכני — '+esc(sg.l)+'</div><div class="signal-reasons">'+esc(sg.rs.map(seg).join(' · '))+'</div></div></div>'+
       '<div class="glass sentiment-card" id="sentCard"><div class="ai-loading"><div class="ai-spinner"><svg width="16" height="16" viewBox="0 0 100 100"><polyline points="10,80 35,55 55,65 90,15" fill="none" stroke="'+cssVar('--accent')+'" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" pathLength="100" style="stroke-dasharray:100;stroke-dashoffset:100;animation:drawLine 1.2s ease-in-out infinite"/></svg></div>טוען נתוני אנליסטים...</div></div>'+
       '<div class="metrics">'+
-      '<div class="glass metric"><div class="metric-label">RSI (14)</div><div class="metric-value '+(rv_>RSI_OVERBOUGHT?'down':rv_<RSI_OVERSOLD?'up':'')+'">'+(rv_!=null&&!isNaN(rv_)?esc(rv_):'—')+'</div><div class="metric-sub">'+(rv_==null||isNaN(rv_)?'אין מספיק נתונים':rv_>RSI_OVERBOUGHT?'Overbought':rv_<RSI_OVERSOLD?'Oversold':'Neutral')+'</div></div>'+
-      '<div class="glass metric"><div class="metric-label">MA9 / MA20</div><div class="metric-value" style="font-size:16px">$'+(lm9?.toFixed(2)||'—')+'</div><div class="metric-sub" dir="ltr">/ $'+(lm20?.toFixed(2)||'—')+'</div></div>'+
-      '<div class="glass metric"><div class="metric-label">MA200</div><div class="metric-value" style="font-size:16px">'+(lm200?'$'+lm200.toFixed(2):'—')+'</div></div>'+
+      '<div class="glass metric"><div class="metric-label">RSI (14)</div><div class="metric-value '+(rv_>RSI_OVERBOUGHT?'down':rv_<RSI_OVERSOLD?'up':'')+'">'+(rv_!=null&&!isNaN(rv_)?esc(rv_):'—')+'</div><div class="metric-sub">'+(rv_==null||isNaN(rv_)?'אין מספיק נתונים':rv_>RSI_OVERBOUGHT?'קניית יתר':rv_<RSI_OVERSOLD?'מכירת יתר':'ניטרלי')+'</div></div>'+
+      '<div class="glass metric"><div class="metric-label">MA9 / MA20</div><div class="metric-value" style="font-size:16px">'+CUR+(lm9?.toFixed(2)||'—')+'</div><div class="metric-sub" dir="ltr">/ '+CUR+(lm20?.toFixed(2)||'—')+'</div></div>'+
+      '<div class="glass metric"><div class="metric-label">MA200</div><div class="metric-value" style="font-size:16px">'+(lm200?CUR+lm200.toFixed(2):'—')+'</div></div>'+
       '</div>'+
       '<div class="glass chart-card"><div class="chart-header"><div class="chart-header-title">גרף מחיר</div><div class="tf-group" id="tfGroup"><button class="tf-btn" data-d="21">1M</button><button class="tf-btn" data-d="63">3M</button><button class="tf-btn" data-d="126">6M</button><button class="tf-btn active" data-d="0">1Y</button></div></div><div style="position:relative;height:240px"><canvas id="pc"></canvas></div></div>'+
       '<div class="glass chart-card"><div class="chart-header"><div class="chart-header-title">RSI (14)</div></div><div style="position:relative;height:130px"><canvas id="rc"></canvas></div></div>'+
       '<div class="glass chart-card"><div class="section-title">אזורי תמיכה והתנגדות (לפי נגיעות)</div>'+
-      (topZones.length?topZones.map(z=>'<div class="zone-row '+(z.t==='תמיכה'?'support':'resist')+'"><div class="zone-label">'+z.t+' '+z.str+' · '+z.touches+' נגיעות</div><div style="display:flex;align-items:center;gap:10px"><span class="zone-badge '+(z.t==='תמיכה'?'badge-support':'badge-resist')+'">'+z.t+'</span><span class="zone-price">$'+z.p+'</span></div></div>').join(''):'<div style="color:rgba(255,255,255,0.3);font-size:13px">אין מספיק נתונים לזיהוי אזורים</div>')+
+      (topZones.length?topZones.map(z=>'<div class="zone-row '+(z.t==='תמיכה'?'support':'resist')+'"><div class="zone-label">'+z.t+' '+z.str+' · '+z.touches+' נגיעות</div><div style="display:flex;align-items:center;gap:10px"><span class="zone-badge '+(z.t==='תמיכה'?'badge-support':'badge-resist')+'">'+z.t+'</span><span class="zone-price">'+CUR+z.p+'</span></div></div>').join(''):'<div style="color:rgba(255,255,255,0.3);font-size:13px">אין מספיק נתונים לזיהוי אזורים</div>')+
       '</div>';
+    loadRelStrength(t,d,lb,json.currency);
     updateMarketBadge(); // מציב מיד את מצב נקודת ה"חי" ליד המחיר, בלי לחכות לטיק הבא
 
     pc=new Chart(document.getElementById('pc'),{type:'line',data:{labels:lb,datasets:[
@@ -3226,7 +3334,7 @@ async function analyze(){
       {label:'MA200',data:m200v,borderColor:cssVar('--alt'),borderWidth:1.2,pointRadius:0,tension:0.3,spanGaps:true},
     ]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
       plugins:{legend:{display:false},tooltip:{backgroundColor:cssVar('--raised'),titleColor:cssVar('--strong'),bodyColor:cssVar('--txt2'),borderColor:cssVar('--line2'),borderWidth:1,padding:10,cornerRadius:10}},
-      scales:{x:{ticks:{color:tc,maxTicksLimit:7,font:{size:11}},grid:{color:gc}},y:{ticks:{color:tc,font:{size:11},callback:v=>'$'+v.toFixed(0)},grid:{color:gc}}}}});
+      scales:{x:{ticks:{color:tc,maxTicksLimit:7,font:{size:11}},grid:{color:gc}},y:{ticks:{color:tc,font:{size:11},callback:v=>CUR+v.toFixed(0)},grid:{color:gc}}}}});
 
     rc=new Chart(document.getElementById('rc'),{type:'line',data:{labels:lb,datasets:[{label:'RSI',data:rv,borderColor:cssVar('--accent'),borderWidth:1.5,pointRadius:0,tension:0.4,spanGaps:true}]},
       options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},
@@ -3269,7 +3377,7 @@ async function analyze(){
     if(battleBtn)battleBtn.addEventListener('click',openAIBattle);
 
     getSentiment(t).then(sentData=>{
-      getAI({ticker:t,price:price.toFixed(2),rsiVal:rv_,m9:lm9?.toFixed(2),m20:lm20?.toFixed(2),sg,zs,zsDaily:dailyZones,bullPct:sentData?.bull_pct,bearPct:sentData?.bear_pct,pe:json.pe_ratio,lows:lows,sector:json.sector,weekHigh:wHigh,weekLow:wLow,change5dPct,relVolume,daysToEarnings:json.days_to_earnings,twinStats}).then(res=>{
+      getAI({ticker:t,price:price.toFixed(2),rsiVal:rv_,m9:lm9?.toFixed(2),m20:lm20?.toFixed(2),sg,zs,zsDaily:dailyZones,bullPct:sentData?.bull_pct,bearPct:sentData?.bear_pct,pe:json.pe_ratio,lows:lows,sector:json.sector,weekHigh:wHigh,weekLow:wLow,change5dPct,relVolume,daysToEarnings:json.days_to_earnings,twinStats,atrVal,m200:lm200}).then(res=>{
         const el=document.getElementById('aiText');
         if(el){el.className='ai-text';el.textContent=res.text||'לא ניתן לטעון ניתוח AI.';}
         // המחיר שעליו נבנתה התוכנית — כדי שטיק מאוחר יותר ידע להגיד
@@ -3302,10 +3410,10 @@ async function analyze(){
           box.innerHTML=
             '<div class="invalidation-title">⚠️ מתי התמונה מתבטלת</div>'+
             '<div class="invalidation-body">'+
-              'שבירה מתחת ל-<b>$'+esc(inv.level)+'</b> ('+esc(inv.pct)+'% מתחת למחיר הנוכחי) '+
+              'שבירה מתחת ל-<b>'+CUR+esc(inv.level)+'</b> ('+esc(inv.pct)+'% מתחת למחיר הנוכחי) '+
               'מבטלת את התרחיש החיובי. זו תמיכה '+esc(inv.str)+' עם '+esc(inv.touches)+' נגיעות'+esc(tfTxt)+'.'+
               (inv.next!=null
-                ? ' מתחתיה, אזור התמיכה הבא נמצא ב-<b>$'+esc(inv.next)+'</b> ('+esc(inv.nextPct)+'% מתחת למחיר).'
+                ? ' מתחתיה, אזור התמיכה הבא נמצא ב-<b>'+CUR+esc(inv.next)+'</b> ('+esc(inv.nextPct)+'% מתחת למחיר).'
                 : ' מתחתיה לא זוהה אזור תמיכה נוסף בטווח שנבדק.')+
             '</div>';
           box.style.display='block';
