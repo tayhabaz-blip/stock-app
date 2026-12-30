@@ -11,7 +11,7 @@
  */
 'use strict';
 
-const API = process.env.API_BASE || 'https://stock-app-1-dbrs.onrender.com';
+const API = process.env.API_BASE || 'https://stock-app-xg24.onrender.com';
 const SITE = process.env.SITE_BASE || 'https://tayhabaz-blip.github.io/stock-app';
 
 const problems = [];
@@ -181,8 +181,16 @@ async function checkModelDeadline() {
   } catch (e) { /* לא קריטי */ }
 }
 
+/* ---------- 0. הערת השרת ----------
+ * StockIQ רצה על שירות חינמי שנרדם אחרי 15 דקות בלי תעבורה, וההתעוררות
+ * לוקחת בערך דקה. בלי ההמתנה הזו הבדיקה היומית הייתה מדווחת על תקלת שווא. */
+async function wakeServer() {
+  try { await getJson(API + '/', 120000); } catch (e) { /* checkEndpoints ידווח */ }
+}
+
 /* ---------- הרצה ---------- */
 (async () => {
+  await wakeServer();
   await checkEndpoints();
   await checkAI();
   await checkSite();
