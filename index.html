@@ -2791,10 +2791,15 @@ async function openTwinFinder(){
 // מחירים ארוכה (עד MAX שנים) שנשלפת פעם אחת לכל טווח מ-/history — החישוב עצמו
 // (מניות שנקנו, שווי נוכחי, CAGR) רץ מקומית לגמרי בלי קריאת רשת נוספת. ──
 function computeTimeMachine(closes,labels,startIdx,amount){
-  if(!closes||!closes.length||startIdx==null||startIdx<0||startIdx>=closes.length-1)return null;
+  if(!closes||!closes.length||startIdx==null||startIdx<0)return null;
+  // בזמן מסחר הנר של היום מגיע בלי מחיר סגירה. קודם זה הפיל את כל החישוב
+  // ("אין מספיק נתונים") אף שהיו חמש שנים של נתונים. נצפה ב-TEVA.TA.
+  let endIdx=closes.length-1;
+  while(endIdx>0&&closes[endIdx]==null)endIdx--;
+  while(startIdx<endIdx&&closes[startIdx]==null)startIdx++;
+  if(startIdx>=endIdx)return null;
   const startPrice=closes[startIdx];
   if(!startPrice||startPrice<=0||!amount||amount<=0)return null;
-  const endIdx=closes.length-1;
   const endPrice=closes[endIdx];
   if(!endPrice||endPrice<=0)return null;
   const shares=amount/startPrice;
@@ -2877,7 +2882,8 @@ async function openTimeMachine(){
     // תשואה כוללת מהסדרה המתואמת לדיבידנדים, ומחיר כניסה מהמחיר שנסחר בפועל
     const adj=Array.isArray(curData.adj_closes)&&curData.adj_closes.length===n?curData.adj_closes:null;
     const tm=computeTimeMachine(adj||curData.closes,curData.labels,curIdx,curAmount);
-    if(tm&&adj&&curData.closes[curIdx]>0){tm.startPrice=curData.closes[curIdx];tm.shares=curAmount/tm.startPrice;}
+    const real=tm?curData.closes[curData.labels.indexOf(tm.startDate)]:null;
+    if(tm&&adj&&real>0){tm.startPrice=real;tm.shares=curAmount/tm.startPrice;}
     if(!tm){
       body.innerHTML='<div class="tm-loading">אין מספיק נתונים לחשב עבור התאריך הזה.</div>';
       return;
